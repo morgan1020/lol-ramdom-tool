@@ -1,5 +1,7 @@
 # 多人房間第一階段驗證紀錄
 
+> 歷史驗證，僅適用當時的程式與協定。新版操作請看[好友同步](multiplayer-cloud.md)。
+
 日期：2026-11-11（台灣時間）。分支：`codex/multiplayer-sync-stage1`。此紀錄僅描述本次開發驗證，不代表公開版本已更新。
 
 ## 交付範圍
@@ -32,4 +34,4 @@ UI 測試確認統計前後相同、LCU 寫入 0 次、Discord 傳送 0 次。�
 
 安裝後 `npm audit --json` 回報 **6 項 moderate**，來自既有 `electron-builder` 的 `minimatch` 相依鏈；沒有 high／critical。本次 lockfile 除 Node 宣告與新增 `ws` 外未變更其他套件。未使用會改變主版本或降版的 `audit fix --force`；打包依賴升級需另外評估與驗證。
 
-尚未驗證：跨電腦 TLS 連線、Cloudflare Worker／Durable Object 部署、真實多人 LCU、統計持久化去重、主持人 Discord 發送、乾淨 Windows 安裝／升級。本階段只同步結果，這些項目不包含在已完成宣稱內。啟動及手動操作見 [第一階段說明](multiplayer-stage1.md)。
+當時尚未驗證跨電腦 TLS 連線、Cloudflare Worker／Durable Object 部署、真實多人 LCU、統計持久化去重、主持人 Discord 發送、乾淨 Windows 安裝／升級。本階段只同步結果。

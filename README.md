@@ -2,71 +2,48 @@
 
 # 英雄聯盟抽籤工具
 
-和朋友開一場 LoL，分路交給抽籤。
+五個人開黑，只有一個人想走中路？先幫他指定中路，其他四人按一次就能抽完。想碰運氣，也可以讓全隊隨機。
 
-支援 1～5 人分路分配、主位偏好、英雄抽籤與 Discord 同步。可直接使用網站，也有能讀取 LoL 組隊大廳的 Windows App。
+**[線上使用](https://lol-ramdom-tool.pages.dev/)** · [Windows 下載](#網站與-windows-app) · [操作說明](docs/guide.md) · [抽籤機率](docs/draw-rules.md)
 
-**[線上使用 →](https://lol-ramdom-tool.pages.dev/)** · [網站與 App](#網站與-app) · [使用說明](docs/guide.md) · [參與開發](#參與開發)
+![新版網站以三人隊伍示範主位、副位、指定位置與分享結果](docs/images/web-draw.png)
 
-![網站版抽籤畫面](docs/images/web-draw.png)
+## 開一場
 
-## 可以做什麼
+1. 在網站連續輸入玩家名稱，按 Enter 加入。Windows App 也能跟隨 LoL 組隊大廳。
+2. 確認 1～5 人的名單。可在個別玩家下方指定主位，其餘玩家維持隨機。
+3. 按「開始抽籤」。滿五人時每人一條路，未滿五人時每人多一個副位。結果可複製，也可用自己的 Discord Webhook 分享。
 
-- **抽分路**：最多 5 位玩家，主位不重複；少於 5 人時會分配副位。
-- **指定主位**：點玩家卡片選擇主位，其餘玩家交給抽籤。
-- **抽英雄**：從全英雄或指定分路的英雄池，隨機抽出一隻。
-- **傳到 Discord**：設定自己的 Webhook，抽完自動同步分路結果。
-- **留下紀錄**：查看歷史統計、快速加入歷史玩家，也能匯出／匯入統計備份。
+每輪獨立抽籤，可能連續抽到同一路。歷史統計顯示各分路的點數與比例，不影響下一輪。想隨機決定要玩誰，切到「抽英雄」即可。
 
-## 網站與 App
+## 網站與 Windows App
 
-| | 網站版 | Windows App |
+| 功能 | 網站 | Windows App 開發版 |
 | --- | --- | --- |
-| 手動加入玩家、抽分路與抽英雄 | ✓ | ✓ |
-| 統計、備份與 Discord 同步 | ✓ | ✓ |
-| 讀取 LoL 組隊大廳名單 | — | ✓ |
-| 選擇性套用自己的分路偏好 | — | ✓ |
-| 使用方式 | 瀏覽器開啟即可 | Windows x64 安裝版／免安裝版 |
+| 手動名單、抽分路與抽英雄 | ✓ | ✓ |
+| 統計、備份、Discord 分享 | ✓ | ✓ |
+| 跟隨 LoL 大廳、選擇性套用自己的分路 | — | ✓ |
+| 好友同步、記住裝置、縮至系統匣 | — | 需相容的房間服務才能同步 |
 
-**Windows x64：[下載安裝版](https://github.com/morgan1020/lol-ramdom-tool/releases/download/v1.4.3/LOL-Random-Tool-1.4.3-Windows-Setup.exe)** · [免安裝版](https://github.com/morgan1020/lol-ramdom-tool/releases/download/v1.4.3/LOL-Random-Tool-1.4.3-Windows.exe) · [版本紀錄](https://github.com/morgan1020/lol-ramdom-tool/releases)
+**Windows x64 v1.4.3**　[安裝版](https://github.com/morgan1020/lol-ramdom-tool/releases/download/v1.4.3/LOL-Random-Tool-1.4.3-Windows-Setup.exe) · [免安裝版](https://github.com/morgan1020/lol-ramdom-tool/releases/download/v1.4.3/LOL-Random-Tool-1.4.3-Windows.exe) · [版本紀錄](https://github.com/morgan1020/lol-ramdom-tool/releases)
 
-目前版本 **1.4.3**。
+這裡的畫面與操作說明以 **1.5.0-beta.3 開發版** 為準。上方 v1.4.3 下載檔未包含新版好友同步，線上網站也可能與這個分支不同。Windows 版手動更新，無需另裝 Node.js。網站與 App 的資料各自保存在裝置上，可用統計備份搬移。
 
-App 不需另裝 Node.js；目前未簽章，採手動更新。網站與 App 各自保存設定及紀錄，可透過統計備份搬移資料。
-
-## 三步開始
-
-1. 加入玩家：網站手動輸入；App 也能從 LoL 組隊大廳讀取。
-2. 確認名單，選擇隨機或指定主位。
-3. 按「開始抽籤」，複製結果或同步到自己的 Discord 頻道。
-
-想隨機決定要玩誰，切到「抽英雄」即可，不會改動分路統計。
-
-進一步設定請看 [完整使用說明](docs/guide.md)，包含客戶端讀取、Discord Webhook、備份與更新方式。
+平常只要一個人開 App 就能替全隊抽。想讓部分朋友自行套用分路，再開啟[好友同步](docs/multiplayer-cloud.md)。沒裝 App 的朋友仍能參加，手動換路即可。
 
 ## 參與開發
 
-使用 React、Vite 與 Electron。請使用 Node.js **22.12 以上**，以支援 Vite 與多人房間測試使用的內建 WebSocket。
+使用 React、Vite 和 Electron。請使用 Node.js 22.12 以上。
 
-```bash
+```sh
 npm ci
 npm run dev
 ```
 
-```bash
-npm run desktop                         # 啟動桌面版
-npm run build                           # 建置網站
-npm run desktop:build -- --publish never # 打包 Windows App
-```
-
-開發、資料更新、測試與部署細節見 [開發說明](docs/guide.md#開發)；協作規範見 [AGENTS.md](AGENTS.md)。問題與建議可透過 GitHub Issues 提出。
-
-開發中的桌面版提供「多人房間」測試頁：建立房間、邀請朋友、核准後直接抽籤與同步結果。每個人可自行切換「自動套用我的分路」。支援本機服務與 Cloudflare 雲端服務；此功能尚未包含在上述 v1.4.3 下載檔。[雲端預覽與兩台電腦測試](docs/multiplayer-cloud.md) · [本機第一階段](docs/multiplayer-stage1.md)。
+使用 `npm run room:demo` 可以在同一台電腦開啟兩個隔離的模擬 App 試玩。開發、測試與打包方式見[開發說明](docs/guide.md#開發)與[協作規範](AGENTS.md)。
 
 ## 授權與致謝
 
-程式碼及原創文件採用 [MIT License](LICENSE)。英雄資料與圖片來自 Riot Data Dragon，分路資料與圖示由 CommunityDragon 提供；遊戲素材與第三方套件保留各自條款，詳見 [第三方聲明](THIRD_PARTY_NOTICES.md)。
+本專案可授權的程式碼與原創文件採用 [MIT License](LICENSE)。Riot Data Dragon、CommunityDragon 素材及第三方套件保留各自條款，詳見[第三方聲明](THIRD_PARTY_NOTICES.md)。
 
-本專案非 Riot Games 官方產品，未獲 Riot Games 贊助或認可。LoL 客戶端介面可能隨遊戲更新而改變；App 的客戶端整合仍需持續驗證。
-
-Riot Developer Portal 已建立產品 `898873`，網站驗證已通過，目前為 **Pending Review（等待審核）**，尚未獲 Riot 核准或確認 LCU 用途。詳見 [登記狀態](docs/riot-registration.md)。真實多人 LCU 與乾淨 Windows 安裝／升級情境尚未完整驗收。
+本工具為非官方玩家專案，未獲 Riot Games 贊助或認可。客戶端介面可能隨遊戲更新而變動。[Riot 產品登記紀錄](docs/riot-registration.md)記載的是當時的申請進度。跨電腦、真實多人遊戲與乾淨 Windows 安裝仍需另行驗收。
