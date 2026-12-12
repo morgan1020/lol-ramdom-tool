@@ -10,7 +10,8 @@ function memberId(member) {
 function validateResults(results) {
   if (!Array.isArray(results) || results.length < 1 || results.length > 5 || results.some((result) =>
     typeof result?.name !== 'string' || !result.name.trim() || result.name.length > 200 ||
-    !Object.hasOwn(clientRoles, result.main) || (result.secondary && (!Object.hasOwn(clientRoles, result.secondary) || result.secondary === result.main)))) {
+    typeof result.main !== 'string' || !Object.hasOwn(clientRoles, result.main) ||
+    (result.secondary && (typeof result.secondary !== 'string' || !Object.hasOwn(clientRoles, result.secondary) || result.secondary === result.main)))) {
     throw new ClientError('抽籤結果格式錯誤，未更改客戶端');
   }
   if (new Set(results.map((result) => result.name)).size !== results.length || new Set(results.map((result) => result.main)).size !== results.length) {
@@ -19,14 +20,17 @@ function validateResults(results) {
 }
 
 function matchesTeam(snapshot, lobby) {
-  const members = lobby?.members?.filter((member) => !member.isBot && !member.isSpectator);
-  return Array.isArray(members) && members.length === snapshot.players.length &&
-    members.every((member) => snapshot.players.some((player) => player.id === memberId(member))) &&
+  if (!Array.isArray(lobby?.members)) return false;
+  const members = lobby.members.filter(member => !member?.isBot && !member?.isSpectator);
+  const ids = new Set(members.map(memberId));
+  return members.length === snapshot.players.length && snapshot.players.every(player => ids.has(player.id)) &&
     memberId(lobby.localMember) === snapshot.localPlayerId &&
-    lobby.gameConfig?.queueId === snapshot.queueId && !lobby.gameConfig?.isCustom;
+    lobby.gameConfig?.queueId === snapshot.queueId && lobby.gameConfig?.mapId === snapshot.mapId && !lobby.gameConfig?.isCustom;
 }
 
-export async function applyCurrentPlayerRoles(results, { discover = discoverConnection, request = requestClient, expectedName, isCurrent = () => true } = {}) {
+export async function applyCurrentPlayerRoles(results, {
+  discover = discoverConnection, request = requestClient, expectedName, expectedPlayerId, isCurrent = () => true
+} = {}) {
   validateResults(results);
   const connection = await discover();
   const read = (endpoint) => request(connection, endpoint);
@@ -36,7 +40,9 @@ export async function applyCurrentPlayerRoles(results, { discover = discoverConn
   const ownId = memberId(current);
   const ownName = current?.gameName && current?.tagLine ? `${current.gameName.trim()}#${current.tagLine.trim()}` : '';
   const ownPlayer = snapshot.players.find((player) => player.id === ownId && player.name === ownName);
-  if (!ownPlayer || ownId !== snapshot.localPlayerId) throw new ClientError('無法確認目前登入帳號，未更改客戶端');
+  if (!ownPlayer || ownId !== snapshot.localPlayerId || (expectedPlayerId !== undefined && ownId !== expectedPlayerId)) {
+    throw new ClientError('無法確認目前登入帳號，未更改客戶端');
+  }
   if (expectedName !== undefined && ownName !== expectedName) throw new ClientError('房間中的 Riot ID 與目前登入帳號不同，未更改客戶端');
   if (results.length !== snapshot.players.length || results.some((result) => !snapshot.players.some((player) => player.name === result.name))) {
     throw new ClientError('目前隊伍與抽籤名單不同，未更改客戶端；請重新讀取隊伍並抽籤');

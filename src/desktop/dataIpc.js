@@ -16,7 +16,7 @@ export function registerDataIpc({ ipcMain, store, isSender, getWindow, dialog, s
   register('data:save-stats', (stats) => store.saveStats(stats));
   register('data:save-preferences', (patch) => store.savePreferences(patch));
   register('data:discord-change', (action, payload) => store.changeDiscord(action, payload));
-  register('data:discord-send', (results) => store.sendDraw(results));
+  register('data:discord-send', (results, destinationId) => store.sendDraw(results, destinationId));
   register('data:import-stats', (text, mode) => store.importStats(text, mode));
   register('data:open-folder', async () => {
     const error = await shell.openPath(store.directory);

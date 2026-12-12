@@ -99,7 +99,9 @@ test('editing a label with an empty URL preserves the main-process secret; sendi
   assert.equal(await store.sendDraw(results), 'synthetic-message-id');
   assert.equal(sent[0][0], webhook);
   assert.deepEqual(sent[0][1], results);
+  await assert.rejects(store.sendDraw(results, 'other-channel'), /目的地已變更/);
   await store.changeDiscord('remove', '123456789012345678');
+  await assert.rejects(store.sendDraw(results, '123456789012345678'), /目的地已變更/);
   assert.equal(await store.sendDraw(results), null);
   assert.equal(sent.length, 1);
 });

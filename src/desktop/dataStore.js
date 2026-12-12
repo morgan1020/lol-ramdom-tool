@@ -185,11 +185,14 @@ export class DesktopDataStore {
 
   exportStats() { this.publicData(); return createStatsBackup(this.state.stats); }
 
-  async sendDraw(results) {
+  async sendDraw(results, destinationId) {
     await this.queue;
     this.publicData();
     const discord = structuredClone(this.state.discord);
     const destination = getActiveDiscordDestination(discord);
+    if (destinationId !== undefined && (!discord.enabled || destination?.id !== destinationId)) {
+      throw new DataError('Discord 目的地已變更，未傳送本次結果。');
+    }
     if (!discord.enabled || !destination) return null;
     return this.send(destination.webhookUrl, results);
   }

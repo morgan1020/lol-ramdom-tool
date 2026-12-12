@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseConnection, readLobby } from '../src/desktop/lcu.js';
+import { parseConnection, readLobby, createLobbyProbe, ClientError } from '../src/desktop/lcu.js';
 
 const member = (id, overrides = {}) => ({ summonerId: id, puuid: `player-${id}`, firstPositionPreference: 'TOP', secondPositionPreference: 'UNSELECTED', ...overrides });
 
@@ -69,4 +69,80 @@ test('connection failures propagate without a fallback to stale team data', asyn
   const client = mockClient([member(1)]);
   client.request = async () => { throw new Error('simulated disconnect'); };
   await assert.rejects(readLobby(client), /simulated disconnect/);
+});
+
+test('大廳讀取中切換本機玩家、佇列、地圖或房間類型會丟棄不一致的名單', async () => {
+  for (const change of [
+    { localMember: member(2) }, { gameConfig: { queueId: 2 } },
+    { gameConfig: { mapId: 12 } }, { gameConfig: { isCustom: true } }
+  ]) {
+    const client = mockClient([member(1), member(2)]);
+    let reads = 0;
+    const request = client.request;
+    client.request = async (connection, endpoint) => {
+      if (endpoint !== '/lol-lobby/v2/lobby') return request(connection, endpoint);
+      return { members: [member(1), member(2)], localMember: member(1), ...(reads++ ? change : {}) };
+    };
+    await assert.rejects(readLobby(client), /讀取期間變動/);
+  }
+  const client = mockClient([member(1)], { summoner: { gameName: '隊員', tagLine: '台灣', puuid: '另一位' } });
+  await assert.rejects(readLobby(client), /玩家在讀取期間變動/);
+});
+
+test('跟隨期間重用連線，名單未變只查狀態和大廳，定期重新確認 Riot ID', async () => {
+  let time = 0;
+  let scans = 0;
+  const members = [member(1), member(2)];
+  const client = mockClient(members);
+  const probe = createLobbyProbe({ ...client, now: () => time, discover: async () => {
+    scans++;
+    return client.discover();
+  } });
+  const signal = new AbortController().signal;
+  assert.equal((await probe.poll(signal)).players.length, 2);
+  members.reverse();
+  client.calls.length = 0;
+  assert.equal(await probe.poll(signal), null);
+  assert.deepEqual(client.calls, ['/lol-gameflow/v1/gameflow-phase', '/lol-lobby/v2/lobby']);
+  time += 30000;
+  assert.equal((await probe.poll(signal)).players.length, 2);
+  members.push(member(3));
+  assert.equal((await probe.poll(signal)).players.length, 3);
+  client.calls.length = 0;
+  assert.equal((await probe.read(signal)).players.length, 3);
+  assert.equal(client.calls.filter(endpoint => endpoint.includes('/summoners/')).length, 3);
+  assert.equal(scans, 1);
+  probe.reset();
+  assert.equal((await probe.poll(signal)).players.length, 3);
+  assert.equal(scans, 2);
+});
+
+test('非大廳狀態保留監看連線，恢復時重新讀名單，斷線或取消後不沿用舊資料', async () => {
+  let mode = 'lobby';
+  let scans = 0;
+  const client = mockClient([member(1)]);
+  const probe = createLobbyProbe({
+    discover: async () => { scans++; return client.discover(); },
+    request: async (connection, endpoint, options) => {
+      assert.ok(options.signal instanceof AbortSignal);
+      if (mode === 'offline') throw new Error('連線中斷');
+      if (mode === 'game') return 'InProgress';
+      return client.request(connection, endpoint);
+    }
+  });
+  const signal = new AbortController().signal;
+  assert.equal((await probe.poll(signal)).players.length, 1);
+  mode = 'game';
+  await assert.rejects(probe.poll(signal), ClientError);
+  mode = 'lobby';
+  assert.equal((await probe.poll(signal)).players.length, 1);
+  assert.equal(scans, 1);
+  mode = 'offline';
+  await assert.rejects(probe.poll(signal), /連線中斷/);
+  mode = 'lobby';
+  assert.equal((await probe.poll(signal)).players.length, 1);
+  assert.equal(scans, 2);
+  const cancel = new AbortController();
+  cancel.abort();
+  await assert.rejects(probe.poll(cancel.signal), { name: 'AbortError' });
 });

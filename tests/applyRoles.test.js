@@ -75,6 +75,27 @@ test('an invalidated room result cannot write preferences after lobby validation
   assert.equal(mock.writes.length, 0);
 });
 
+test('完整 Riot ID 未變但登入玩家識別碼不同時禁止寫入', async () => {
+  const mock = fixture();
+  const account = { ...mock, expectedName: 'Player1#TW', expectedPlayerId: 'id-2' };
+  await assert.rejects(applyCurrentPlayerRoles(mock.results, account), /登入帳號/);
+  assert.equal(mock.writes.length, 0);
+  await applyCurrentPlayerRoles(mock.results, { ...account, expectedPlayerId: 'id-1' });
+  assert.equal(mock.writes.length, 1);
+});
+
+test('寫入前大廳回傳重複玩家，不能誤判成同一支隊伍', async () => {
+  const mock = fixture();
+  let count = 0;
+  const request = async (...args) => {
+    const response = await mock.request(...args);
+    if (args[1] === '/lol-lobby/v2/lobby' && ++count === 3) response.members[1] = response.members[0];
+    return response;
+  };
+  await assert.rejects(applyCurrentPlayerRoles(mock.results, { ...mock, request }), /隊伍或登入帳號已變更/);
+  assert.equal(mock.writes.length, 0);
+});
+
 test('stale or manual names and invalid draw payloads cannot change the client', async () => {
   for (const payload of [[], null, [{ name: 'Other#TW', main: '上路', secondary: '中路' }], [{ name: 'Player1#TW', main: 'INVALID' }], [{ name: 'Player1#TW', main: '上路' }, { name: 'Player2#TW', main: '上路' }]]) {
     const mock = fixture();

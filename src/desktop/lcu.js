@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 
 export class ClientError extends Error {}
+class ConnectionError extends ClientError {}
 
 export function parseConnection(commandLine) {
   const port = Number(commandLine.match(/--app-port=(\d+)/)?.[1]);
@@ -16,14 +17,14 @@ export function parseConnection(commandLine) {
   return { port, password };
 }
 
-export async function discoverConnection() {
+export async function discoverConnection({ signal } = {}) {
   if (process.platform !== 'win32') throw new ClientError('目前僅支援 Windows 的 LoL 客戶端');
   // Credentials stay in the main process; never persist or log this output.
   const script = "$p = Get-CimInstance Win32_Process -Filter \"Name = 'LeagueClientUx.exe'\" | Where-Object { $_.CommandLine } | Select-Object -First 1; if ($p) { [Console]::Out.Write($p.CommandLine) }";
   try {
     const { stdout } = await execFileAsync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe'), [
       '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')
-    ], { windowsHide: true, timeout: 8000, maxBuffer: 128 * 1024 });
+    ], { windowsHide: true, timeout: 8000, maxBuffer: 128 * 1024, signal });
     if (!stdout.trim()) throw new ClientError('找不到可連線的 LoL 客戶端，請先開啟並登入；若客戶端以系統管理員執行，請確認兩者權限一致');
     return parseConnection(stdout);
   } catch (error) {
@@ -35,7 +36,7 @@ export async function discoverConnection() {
 export const preferenceEndpoint = '/lol-lobby/v2/lobby/members/localMember/position-preferences';
 const clientPositions = ['TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'UTILITY', 'FILL', 'UNSELECTED'];
 
-export function requestClient(connection, endpoint, { method = 'GET', body } = {}) {
+export function requestClient(connection, endpoint, { method = 'GET', body, signal } = {}) {
   // Only fixed loopback endpoints. The sole write targets the logged-in local member.
   const readable = method === 'GET' && body === undefined && /^\/lol-(?:gameflow\/v1\/gameflow-phase|lobby\/v2\/lobby|summoner\/v1\/(?:current-summoner|summoners\/\d+))$/.test(endpoint);
   const writable = method === 'PUT' && endpoint === preferenceEndpoint && body &&
@@ -52,7 +53,7 @@ export function requestClient(connection, endpoint, { method = 'GET', body } = {
       headers: payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {},
       auth: `riot:${connection.password}`,
       // LCU uses a self-signed certificate. This exception is confined to this loopback request.
-      rejectUnauthorized: false, agent: false
+      rejectUnauthorized: false, agent: false, signal
     }, (response) => {
       let body = '';
       response.setEncoding('utf8');
@@ -60,35 +61,41 @@ export function requestClient(connection, endpoint, { method = 'GET', body } = {
         body += chunk;
         if (body.length > 1024 * 1024) request.destroy(new Error('Response too large'));
       });
-      response.on('error', () => reject(new ClientError(writable ? uncertainWrite : '讀取客戶端中斷，請重新讀取隊伍')));
+      response.on('error', () => reject(new ConnectionError(writable ? uncertainWrite : '讀取客戶端中斷，請重新讀取隊伍')));
       response.on('end', () => {
         if (writable && (response.statusCode < 200 || response.statusCode >= 300)) return reject(new ClientError('客戶端拒絕套用分路，請確認模式支援排隊偏好且尚未開始排隊'));
         if (writable && !body.trim()) return resolve(null);
         if (!writable && response.statusCode === 404) return reject(new ClientError('目前沒有可讀取的組隊大廳，請先建立隊伍'));
-        if (!writable && response.statusCode !== 200) return reject(new ClientError('客戶端拒絕查詢，請重新讀取隊伍'));
+        if (!writable && response.statusCode !== 200) return reject(new ConnectionError('客戶端拒絕查詢，請重新讀取隊伍'));
         try { resolve(JSON.parse(body)); }
         catch { reject(new ClientError(writable ? uncertainWrite : '客戶端回傳格式異常，請重新讀取隊伍')); }
       });
     });
     const timer = setTimeout(() => request.destroy(new Error('Timeout')), 4000);
     request.on('close', () => clearTimeout(timer));
-    request.on('error', () => reject(new ClientError(writable ? uncertainWrite : '無法連線至 LoL 客戶端，請確認客戶端仍在執行')));
+    request.on('error', () => reject(new ConnectionError(writable ? uncertainWrite : '無法連線至 LoL 客戶端，請確認客戶端仍在執行')));
     request.end(payload);
   });
 }
 
 function humanMembers(lobby) {
-  if (!Array.isArray(lobby?.members)) throw new ClientError('客戶端隊伍格式異常，暫時無法匯入');
+  if (!Array.isArray(lobby?.members) || lobby.members.some(member => !member || typeof member !== 'object')) {
+    throw new ClientError('客戶端隊伍格式異常，暫時無法匯入');
+  }
   return lobby.members.filter((member) => !member.isBot && !member.isSpectator);
 }
 
 function fingerprint(lobby) {
-  return JSON.stringify(humanMembers(lobby).map((member) => [String(member.summonerId), member.puuid, member.firstPositionPreference, member.secondPositionPreference]).sort((a, b) => a[0].localeCompare(b[0])));
+  const members = humanMembers(lobby).map(member => [
+    String(member.summonerId), member.puuid, member.firstPositionPreference, member.secondPositionPreference, Boolean(member.isLeader)
+  ]).sort((a, b) => a[0].localeCompare(b[0]));
+  return JSON.stringify([
+    lobby.localMember?.puuid, lobby.localMember?.summonerId,
+    lobby.gameConfig?.queueId, lobby.gameConfig?.mapId, Boolean(lobby.gameConfig?.isCustom), members
+  ]);
 }
 
-export async function readLobby({ discover = discoverConnection, request = requestClient } = {}) {
-  const connection = await discover();
-  const read = (endpoint) => request(connection, endpoint);
+async function loadLobby(read, knownFingerprint) {
   if (await read('/lol-gameflow/v1/gameflow-phase') !== 'Lobby') {
     throw new ClientError('請先回到組隊大廳；選角、排隊或遊戲中暫不匯入');
   }
@@ -96,13 +103,20 @@ export async function readLobby({ discover = discoverConnection, request = reque
   const members = humanMembers(lobby);
   if (members.length === 0) throw new ClientError('目前大廳沒有可匯入的玩家');
   if (members.length > 5) throw new ClientError('目前大廳超過 5 位玩家，請先調整隊伍，或使用手動名單');
+  const key = fingerprint(lobby);
+  if (key === knownFingerprint) return null;
   const players = await Promise.all(members.map(async (member) => {
     const summonerId = String(member.summonerId);
     if (!/^\d+$/.test(summonerId) || summonerId === '0') throw new ClientError('無法辨識隊伍玩家，請重新讀取');
     const summoner = await read(`/lol-summoner/v1/summoners/${summonerId}`);
     const gameName = typeof summoner?.gameName === 'string' ? summoner.gameName.trim() : '';
     const tagLine = typeof summoner?.tagLine === 'string' ? summoner.tagLine.trim() : '';
-    if (!gameName || !tagLine) throw new ClientError('無法取得完整 Riot ID，請稍候重新讀取');
+    if (!gameName || !tagLine || gameName.includes('#') || tagLine.includes('#')) {
+      throw new ClientError('無法取得完整 Riot ID，請稍候重新讀取');
+    }
+    if (member.puuid && summoner.puuid && member.puuid !== summoner.puuid) {
+      throw new ClientError('隊伍玩家在讀取期間變動，請重新讀取');
+    }
     return {
       id: typeof member.puuid === 'string' && member.puuid ? member.puuid : summonerId,
       name: `${gameName}#${tagLine}`, isLeader: Boolean(member.isLeader),
@@ -111,16 +125,71 @@ export async function readLobby({ discover = discoverConnection, request = reque
     };
   }));
   const latest = await read('/lol-lobby/v2/lobby');
-  if (fingerprint(lobby) !== fingerprint(latest) || await read('/lol-gameflow/v1/gameflow-phase') !== 'Lobby') {
+  if (key !== fingerprint(latest) || await read('/lol-gameflow/v1/gameflow-phase') !== 'Lobby') {
     throw new ClientError('隊伍或偏好在讀取期間變動，請重新讀取');
   }
   if (new Set(players.map((player) => player.id)).size !== players.length || new Set(players.map((player) => player.name)).size !== players.length) {
     throw new ClientError('客戶端回傳重複玩家，請重新讀取');
   }
-  return {
+  const snapshot = {
     players, fetchedAt: new Date().toISOString(),
     localPlayerId: lobby.localMember ? String(lobby.localMember.puuid || lobby.localMember.summonerId) : null,
     queueId: lobby.gameConfig?.queueId ?? null,
+    mapId: lobby.gameConfig?.mapId ?? null,
     isCustom: Boolean(lobby.gameConfig?.isCustom)
   };
+  return { key, snapshot };
+}
+
+// User-initiated reads, room verification and writes always resolve every Riot ID.
+export async function readLobby({ discover = discoverConnection, request = requestClient, signal } = {}) {
+  const connection = await discover({ signal });
+  const result = await loadLobby(endpoint => request(connection, endpoint, { signal }));
+  return result.snapshot;
+}
+
+// Keep connection details only for an active subscription. An unchanged poll does
+// not re-fetch five summoners. Periodic full reads still pick up Riot ID changes.
+export function createLobbyProbe({ discover = discoverConnection, request = requestClient, now = Date.now } = {}) {
+  let connection;
+  let lastKey;
+  let recheckAt = 0;
+  function reset() {
+    connection = null;
+    lastKey = undefined;
+  }
+  async function read(signal) {
+    // A foreground request needs fresh account and player data, but a running
+    // subscription already knows which client to contact. Never cache a result.
+    lastKey = undefined;
+    const active = connection;
+    if (active) {
+      try { return await readLobby({ discover: () => active, request, signal }); }
+      catch (error) {
+        if (signal.aborted || !(error instanceof ConnectionError)) throw error;
+        reset();
+      }
+    }
+    return readLobby({ discover, request, signal });
+  }
+  async function poll(signal) {
+    try {
+      const active = connection ?? await discover({ signal });
+      signal.throwIfAborted();
+      connection = active;
+      const result = await loadLobby(endpoint => request(active, endpoint, { signal }), now() < recheckAt ? lastKey : undefined);
+      signal.throwIfAborted();
+      if (!result) return null;
+      lastKey = result.key;
+      recheckAt = now() + 30000;
+      return result.snapshot;
+    } catch (error) {
+      if (!signal.aborted) {
+        lastKey = undefined;
+        if (error instanceof ConnectionError || !(error instanceof ClientError)) reset();
+      }
+      throw error;
+    }
+  }
+  return { read, poll, reset };
 }
