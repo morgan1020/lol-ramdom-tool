@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildDiscordDrawMessage, normalizeDiscordWebhook, sendDiscordDraw } from '../src/domain/discordSync.js';
-import { clearDiscordSync, DEFAULT_DISCORD_SYNC, loadDiscordSync, saveDiscordSync, STORAGE_DISCORD_SYNC } from '../src/storage/discordSync.js';
+import { checkDiscordSettings, clearDiscordSync, DEFAULT_DISCORD_SYNC, loadDiscordState, loadDiscordSync, saveDiscordSync, STORAGE_DISCORD_SYNC } from '../src/storage/discordSync.js';
 import { getActiveDiscordDestination, removeDiscordDestination, selectDiscordDestination, sendActiveDiscordDraw, upsertDiscordDestination } from '../src/domain/discordDestinations.js';
 
 // 全部使用虛構 Webhook 與攔截的 fetch，不向 Discord 發出訊息。
@@ -129,6 +129,24 @@ test('損壞或遭封鎖的本機儲存不會啟用同步；無法儲存時明�
 });
 
 const webhookId = '123456789012345678';
+
+test('分頁停用同步、換頻道或同頻道換權杖後，舊分頁不可繼續傳送或蓋掉新設定', () => {
+  const raw = JSON.stringify({ webhookUrl: webhook, enabled: true });
+  let value = raw;
+  const storage = { getItem: () => value };
+  const expected = loadDiscordSync(storage);
+  assert.doesNotThrow(() => checkDiscordSettings(expected, storage));
+  for (value of [null, '{bad', ...[
+    { webhookUrl: webhook, enabled: false },
+    { webhookUrl: webhook + 'rotated', enabled: true },
+    { webhookUrl: webhook.replace(webhookId, '456789012345678901'), enabled: true }
+  ].map(item => JSON.stringify(item))]) {
+    assert.throws(() => checkDiscordSettings(expected, storage), error => error.retryable === false && !error.message.includes(webhook));
+  }
+  value = '{broken';
+  assert.equal(loadDiscordState(storage).issue, 'invalid');
+  assert.equal(loadDiscordState({ getItem() { throw Error(); } }).issue, 'blocked');
+});
 const info = { webhookId, webhookName: '測試群', guildId: '234567890123456789', channelId: '345678901234567890' };
 
 test('新增與切換多組目的地，每次只傳送到一組；停用時完全不發出請求', async () => {

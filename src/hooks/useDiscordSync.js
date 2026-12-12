@@ -1,78 +1,67 @@
-import { notify, dismissNotice } from '../notifications.js';
-import { useCallback, useRef, useState } from 'react';
-import { clearDiscordSync, loadDiscordSync, saveDiscordSync } from '../storage/discordSync.js';
+import { useRef, useState } from 'react';
+import { notify } from '../notifications.js';
+import { checkDiscordSettings, clearDiscordSync, loadDiscordState, saveDiscordSync } from '../storage/discordSync.js';
 import { changeDesktopDiscord, desktopRequest, hasDesktopData } from '../storage/desktopData.js';
+import { createDeliveryQueue } from '../domain/discordDelivery.js';
 import {
-  getActiveDiscordDestination,
-  getDiscordDestinationLabel,
-  removeDiscordDestination,
-  sendActiveDiscordDraw,
-  selectDiscordDestination,
-  setDiscordDelivery,
-  upsertDiscordDestination
+  removeDiscordDestination, sendActiveDiscordDraw, selectDiscordDestination,
+  setDiscordDelivery, upsertDiscordDestination
 } from '../domain/discordDestinations.js';
 
 export function useDiscordSync() {
-  const [settings, setSettings] = useState(loadDiscordSync);
+  const [loaded, setLoaded] = useState(loadDiscordState);
+  const { settings } = loaded;
   const [status, setStatus] = useState({ state: 'idle', message: '' });
   const [pending, setPending] = useState(false);
-  const mutationInProgress = useRef(false);
-  const settingsRef = useRef(settings);
-  const requestId = useRef(0);
-  const isSending = useRef(false);
-  const lastDraw = useRef(null);
-
-  const applySettings = (next) => {
-    dismissNotice('discord-delivery');
-    settingsRef.current = next;
-    requestId.current += 1;
-    isSending.current = false;
-    setSettings(next);
-    setStatus({ state: 'idle', message: '' });
-    lastDraw.current = null;
-  };
-  const mutate = async (action, payload, webAction) => {
-    if (mutationInProgress.current || isSending.current) throw new Error('正在處理 Discord 設定，請稍候');
-    mutationInProgress.current = true; setPending(true);
-    try { applySettings(hasDesktopData() ? await changeDesktopDiscord(action, payload) : webAction()); }
-    finally { mutationInProgress.current = false; setPending(false); }
-  };
-  const configure = (destination) => mutate('configure', destination, () => saveDiscordSync(upsertDiscordDestination(settingsRef.current, destination)));
-  const select = (id) => mutate('select', id, () => saveDiscordSync(selectDiscordDestination(settingsRef.current, id)));
-  const setDelivery = (id) => mutate('set-delivery', id, () => saveDiscordSync(setDiscordDelivery(settingsRef.current, id)));
-  const remove = (id) => mutate('remove', id, () => saveDiscordSync(removeDiscordDestination(settingsRef.current, id)));
-  const toggle = () => mutate('toggle', null, () => saveDiscordSync({ ...settingsRef.current, enabled: !settingsRef.current.enabled }));
-  const clear = () => mutate('clear', null, clearDiscordSync);
-
-  const syncDraw = useCallback(async (results, { allowRetry = true } = {}) => {
-    if (mutationInProgress.current || isSending.current) return false;
-    const currentSettings = settingsRef.current;
-    const destination = getActiveDiscordDestination(currentSettings);
-    if (!currentSettings.enabled || !destination) return;
-    const label = getDiscordDestinationLabel(destination);
-    const currentRequest = ++requestId.current;
-    isSending.current = true;
-    lastDraw.current = allowRetry ? { results } : null;
-    setStatus({ state: 'sending', message: `正在傳送本次結果到 ${label}…` });
-    try {
-      if (hasDesktopData()) await desktopRequest('sendDataDiscord', results);
-      else await sendActiveDiscordDraw(currentSettings, results);
-      if (currentRequest === requestId.current) {
-        setStatus({ state: 'sent', message: `本次分路結果已傳送到 ${label}` });
-        dismissNotice('discord-delivery');
-      }
-    } catch (error) {
-      if (currentRequest === requestId.current) {
-        setStatus({ state: 'error', message: error.message });
-        notify(error.message || 'Discord 傳送失敗', { id: 'discord-delivery', type: 'error', ...(allowRetry ? { action: { label: '重送', onClick: () => lastDraw.current ? syncDraw(lastDraw.current.results) : undefined } } : {}) });
-      }
-      return false;
-    } finally {
-      if (currentRequest === requestId.current) isSending.current = false;
+  const mutation = useRef(false);
+  const current = useRef(settings);
+  const [queue] = useState(() => createDeliveryQueue({
+    change: setStatus,
+    warn: message => notify(message, { id: 'prior-delivery', type: 'warning' }),
+    send: (snapshot, results, id) => {
+      if (hasDesktopData()) return desktopRequest('sendDataDiscord', results, id);
+      checkDiscordSettings(snapshot);
+      return sendActiveDiscordDraw(snapshot, results);
     }
-    return true;
-  }, []);
+  }));
 
-
-  return { settings, status, pending, configure, select, setDelivery, remove, toggle, clear, syncDraw };
+  const mutate = async (action, payload, webAction) => {
+    if (mutation.current || queue.busy) throw new Error('Discord 正在處理，請稍後再試。');
+    mutation.current = true;
+    setPending(true);
+    try {
+      let next;
+      if (hasDesktopData()) {
+        next = await changeDesktopDiscord(action, payload);
+      } else {
+        if (action === 'clear' && loaded.issue === 'invalid') {
+          if (loadDiscordState().issue !== 'invalid') throw new Error('Discord 設定已變更，請重新整理後再試。');
+        } else checkDiscordSettings(current.current);
+        next = webAction();
+      }
+      current.current = next;
+      queue.reset();
+      setLoaded({ settings: next });
+    } finally {
+      mutation.current = false;
+      setPending(false);
+    }
+  };
+  const syncDraw = (results, round, snapshot = settings) => {
+    if (mutation.current || snapshot !== current.current) {
+      notify('Discord 設定已變更，請手動複製本輪結果。', { id: 'discord-skipped', type: 'warning' });
+      return;
+    }
+    return queue.submit(snapshot, results, round);
+  };
+  return {
+    ...loaded, status, pending, sending: queue.busy, syncDraw,
+    retry: round => !mutation.current && queue.retry(current.current, round),
+    configure: entry => mutate('configure', entry, () => saveDiscordSync(upsertDiscordDestination(current.current, entry))),
+    select: id => mutate('select', id, () => saveDiscordSync(selectDiscordDestination(current.current, id))),
+    setDelivery: id => mutate('set-delivery', id, () => saveDiscordSync(setDiscordDelivery(current.current, id))),
+    remove: id => mutate('remove', id, () => saveDiscordSync(removeDiscordDestination(current.current, id))),
+    toggle: () => mutate('toggle', null, () => saveDiscordSync({ ...current.current, enabled: !current.current.enabled })),
+    clear: () => mutate('clear', null, clearDiscordSync)
+  };
 }
