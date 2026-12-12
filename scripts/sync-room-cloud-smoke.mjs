@@ -41,7 +41,7 @@ export async function runCloudSmoke({ url, requestTimeoutMs = 8000 } = {}) {
     report.checks.pendingRosterHidden = true;
     report.checks.join = true;
     phase = 'permissions';
-    for (const command of [{ type: 'draw' }, { type: 'close' }, { type: 'ready', ready: true }]) {
+    for (const command of [{ type: 'draw' }, { type: 'close' }, { type: 'report-apply', status: 'manual' }]) {
       let rejected = false;
       try { await guest.command(command); } catch { rejected = true; }
       expect(rejected);
@@ -58,6 +58,11 @@ export async function runCloudSmoke({ url, requestTimeoutMs = 8000 } = {}) {
     expect(JSON.stringify(guest.getState().room.result) === JSON.stringify(first.result));
     expect(first.result.results.length === 2 && new Set(first.result.results.map(item => item.main)).size === 2);
     report.checks.identicalResults = true;
+    phase = 'report-apply';
+    await guest.command({ type: 'report-apply', resultId: first.result.id, status: 'manual' });
+    await waitFor(() => host.getState().room?.applyStatus?.[guestId] === 'manual');
+    expect(host.getState().room.revision === first.revision);
+    report.checks.receipts = true;
     phase = 'reconnect';
     const before = guest.getState().room.revision;
     guest.socket.close();
@@ -65,7 +70,7 @@ export async function runCloudSmoke({ url, requestTimeoutMs = 8000 } = {}) {
       guest.getState().room?.members.find(member => member.id === guestId)?.connected === true);
     expect(guest.getState().memberId === guestId);
     const resumedRoom = guest.getState().room;
-    expect(resumedRoom.members.every(member => !member.ready));
+    expect(resumedRoom.applyStatus === undefined);
     expect(resumedRoom.result === null || (resumedRoom.result.archived === true &&
       resumedRoom.result.id === first.result.id && JSON.stringify(resumedRoom.result.results) === JSON.stringify(first.result.results)));
     report.checks.sameSessionReconnect = true;

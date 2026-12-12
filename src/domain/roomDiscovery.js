@@ -11,7 +11,10 @@ export function teamKey(names, digest) {
 }
 
 export function selectRoom(entries, now) {
-  const matches = Object.entries(entries).filter(([, expiresAt]) => expiresAt > now);
-  if (matches.length === 1) return { status: 'found', roomId: matches[0][0] };
+  const matches = Object.entries(entries).filter(([, value]) => value.expiresAt > now);
+  if (matches.length === 1) {
+    const [roomId, { hostTag }] = matches[0];
+    return { status: 'found', roomId, ...(hostTag ? { hostTag } : {}) };
+  }
   return { status: matches.length ? 'ambiguous' : 'missing' };
 }

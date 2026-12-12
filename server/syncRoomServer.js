@@ -1,14 +1,22 @@
 import { roomForMember, roomReplyForMember } from '../src/domain/roomVisibility.js';
 import { createServer } from 'node:http';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createPublicKey, randomBytes, randomUUID, verify } from 'node:crypto';
 import { WebSocketServer } from 'ws';
-import { createRoom, reduceRoom } from '../src/domain/syncRoom.js';
+import { createRoom, reduceRoom, roomCommand } from '../src/domain/syncRoom.js';
 import { discoveryTtlMs, isTeamKey, selectRoom, teamKey } from '../src/domain/roomDiscovery.js';
+import { deviceProof, hostTag, verifyExpectedHost } from '../src/domain/roomIdentity.js';
 
-const commands = new Set(['approve', 'ready', 'draw', 'leave', 'close', 'remove', 'add-manual', 'sync-lobby', 'draw-settings']);
 const roomCode = () => randomBytes(5).toString('hex').toUpperCase();
 const validId = (id) => Number.isSafeInteger(id) && id > 0;
 const hashTeam = value => createHash('sha256').update(value).digest('hex');
+
+function verifyDevice(challenge, request) {
+  const proof = deviceProof(challenge, request);
+  if (!proof) return undefined;
+  const key = createPublicKey({ format: 'jwk', key: { kty: 'OKP', crv: 'Ed25519', x: Buffer.from(proof.key).toString('base64url') } });
+  if (!verify(null, proof.message, key, proof.signature)) throw new Error('裝置驗證失敗');
+  return proof.deviceId;
+}
 
 export async function createSyncRoomServer({ host = '127.0.0.1', port = 0, maxRooms = 100, maxConnections = 100,
   roomTtlMs = 2 * 60 * 60 * 1000, hostDisconnectGraceMs = 60000, handshakeTimeoutMs = 10000, heartbeatMs = 30000,
@@ -76,7 +84,7 @@ export async function createSyncRoomServer({ host = '127.0.0.1', port = 0, maxRo
     entry.teamKey = key;
     if (!key) return;
     if (!teamRooms.has(key)) teamRooms.set(key, new Map());
-    teamRooms.get(key).set(entry.state.roomId, now() + indexTtlMs);
+    teamRooms.get(key).set(entry.state.roomId, { expiresAt: now() + indexTtlMs, hostTag: entry.hostTag });
     onDiscovery('put');
   }
   function bind(socket, session) {
@@ -111,6 +119,14 @@ export async function createSyncRoomServer({ host = '127.0.0.1', port = 0, maxRo
         const { requestId, type } = request;
         let session = socket.session;
         if (!session) {
+          if (type === 'device-challenge') {
+            socket.challenge = randomBytes(32).toString('hex');
+            send(socket, { type: 'ack', requestId, ok: true, challenge: socket.challenge });
+            return;
+          }
+          const challenge = socket.challenge;
+          socket.challenge = null;
+          const deviceId = verifyDevice(challenge, request);
           const handshake = type === 'create' || type === 'join';
           const token = handshake ? request.handshakeToken : undefined;
           if (token !== undefined && (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token))) throw new Error('房間憑證格式錯誤');
@@ -118,12 +134,13 @@ export async function createSyncRoomServer({ host = '127.0.0.1', port = 0, maxRo
           session = sessions.get(type === 'resume' ? request.token : token);
           if (type === 'resume' || session) {
             if (!session || !rooms.has(session.roomId)) throw new Error('房間連線已失效，請重新加入');
+            if (session.deviceId !== deviceId) throw new Error('此房間工作階段的裝置已變更');
             if (handshake && (session.handshakeType !== type || session.handshakeName !== request.name ||
               session.requestedRoomId !== requestedRoomId)) throw new Error('房間憑證與原始操作不符');
             const entry = rooms.get(session.roomId);
             if (entry.state.closed) throw new Error('房間已關閉');
-            // A resume may replace a still-open socket. Always withdraw readiness
-            // before binding the replacement; the old socket's close is ignored.
+            // Invalidate the earlier result even if the previous socket is
+            // still open; the old socket's close is ignored after binding.
             entry.state = reduceRoom(entry.state, session.memberId, { type: 'connection', connected: false });
             bind(socket, session);
             session.lastRequestId = Math.max(session.lastRequestId, requestId);
@@ -139,19 +156,21 @@ export async function createSyncRoomServer({ host = '127.0.0.1', port = 0, maxRo
             if (type === 'create') {
               let roomId;
               do { roomId = roomCode(); } while (rooms.has(roomId));
-              entry = { state: createRoom({ roomId, hostId: memberId, hostName: request.name }, now()), lastActive: now() };
+              entry = { state: createRoom({ roomId, hostId: memberId, hostName: request.name, deviceId }, now()),
+                hostTag: hostTag(roomId, deviceId, hashTeam), lastActive: now() };
               rooms.set(roomId, entry);
             } else {
               entry = typeof request.roomId === 'string' ? rooms.get(request.roomId.toUpperCase()) : null;
               if (!entry) throw new Error('找不到房間，請確認房間代碼');
               if (request.teamKey !== undefined && (!isTeamKey(request.teamKey) || entry.teamKey !== request.teamKey ||
-                !(teamRooms.get(entry.teamKey)?.get(entry.state.roomId) > now()) || entry.hostDisconnectedAt != null ||
+                !(teamRooms.get(entry.teamKey)?.get(entry.state.roomId)?.expiresAt > now()) || entry.hostDisconnectedAt != null ||
                 now() - entry.lastActive >= roomTtlMs)) throw new Error('隊伍房間已變更，請使用邀請加入');
-              entry.state = reduceRoom(entry.state, memberId, { type: 'join', memberId, name: request.name });
+              verifyExpectedHost(request, deviceId, entry.hostTag);
+              entry.state = reduceRoom(entry.state, memberId, { type: 'join', memberId, name: request.name, deviceId, teamKey: request.teamKey });
               entry.lastActive = now();
             }
             const sessionToken = token ?? randomBytes(32).toString('base64url');
-            session = { token: sessionToken, roomId: entry.state.roomId, memberId, socket: null, lastRequestId: requestId, replies: new Map(),
+            session = { token: sessionToken, roomId: entry.state.roomId, memberId, deviceId, socket: null, lastRequestId: requestId, replies: new Map(),
               handshakeType: type, handshakeName: request.name, requestedRoomId };
             sessions.set(sessionToken, session);
             bind(socket, session);
@@ -169,12 +188,8 @@ export async function createSyncRoomServer({ host = '127.0.0.1', port = 0, maxRo
         const entry = rooms.get(session.roomId);
         try {
           if (!entry || entry.state.closed) throw new Error('房間已關閉');
-          if (!commands.has(type)) throw new Error('不支援的房間操作');
+          const command = roomCommand(request);
           if (type !== 'leave' && roomForMember(entry.state, session.memberId).pendingApproval) throw new Error('請等待主持人核准加入');
-          // Actor identity and connection commands can never be supplied by clients.
-          const command = type === 'add-manual'
-            ? { type, memberId: randomUUID(), name: request.name }
-            : { type, memberId: request.memberId, ready: request.ready, names: request.names, revision: request.revision, drawMode: request.drawMode, preferences: request.preferences };
           const next = reduceRoom(entry.state, session.memberId, command, { now: now(), createMemberId: randomUUID });
           if (type === 'sync-lobby') {
             // Node's hash is synchronous so room mutation and index updates share one turn.
@@ -192,7 +207,7 @@ export async function createSyncRoomServer({ host = '127.0.0.1', port = 0, maxRo
           if (entry.state.closed) removeRoom(entry.state.roomId, '主持人已關閉房間');
           else if (type === 'remove') {
             for (const [token, removed] of sessions) if (removed.roomId === session.roomId && removed.memberId === request.memberId) {
-              send(removed.socket, { type: 'ended', message: '主持人已將你移出房間' });
+              send(removed.socket, { type: 'ended', removed: true, message: '主持人已將你移出房間' });
               sessions.delete(token);
               removed.socket?.close(1000, 'Removed from room');
             }
@@ -222,7 +237,7 @@ export async function createSyncRoomServer({ host = '127.0.0.1', port = 0, maxRo
   const sweep = setInterval(() => {
     for (const [ip, rate] of lookupRates) if (now() - rate.start >= 60000) lookupRates.delete(ip);
     for (const [key, entries] of teamRooms) {
-      for (const [id, expiresAt] of entries) if (expiresAt <= now()) { entries.delete(id); onDiscovery('delete'); }
+      for (const [id, { expiresAt }] of entries) if (expiresAt <= now()) { entries.delete(id); onDiscovery('delete'); }
       if (!entries.size) teamRooms.delete(key);
     }
     for (const [id, entry] of rooms) {

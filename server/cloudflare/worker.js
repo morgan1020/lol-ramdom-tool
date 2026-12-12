@@ -1,8 +1,8 @@
 import { roomForMember, roomReplyForMember } from '../../src/domain/roomVisibility.js';
-import { createRoom, migratePendingRoom, reduceRoom } from '../../src/domain/syncRoom.js';
+import { createRoom, reduceRoom, roomCommand } from '../../src/domain/syncRoom.js';
 import { discoveryTtlMs, isTeamKey, selectRoom, teamKey } from '../../src/domain/roomDiscovery.js';
+import { deviceProof, hostTag, verifyExpectedHost } from '../../src/domain/roomIdentity.js';
 
-const allowedCommands = new Set(['approve', 'ready', 'draw', 'leave', 'close', 'remove', 'add-manual', 'sync-lobby', 'draw-settings']);
 const validRequestId = value => Number.isSafeInteger(value) && value > 0;
 const roomPath = /^\/rooms\/([A-Fa-f0-9]{10})$/;
 const sessionTokenPattern = /^[a-f0-9]{64}$/;
@@ -19,6 +19,14 @@ const option = (env, key, fallback) => {
   return Number.isSafeInteger(value) && value > 0 ? value : fallback;
 };
 const indexStub = (env, key) => env.TEAM_INDEX.get(env.TEAM_INDEX.idFromName(key));
+
+async function verifyDevice(challenge, request) {
+  const proof = deviceProof(challenge, request);
+  if (!proof) return undefined;
+  const key = await crypto.subtle.importKey('raw', proof.key, 'Ed25519', false, ['verify']);
+  if (!await crypto.subtle.verify('Ed25519', key, proof.signature, proof.message)) throw new Error('裝置驗證失敗');
+  return proof.deviceId;
+}
 
 function discardReply(data, key, deletes) {
   if (data.recentReplies?.[key]) delete data.recentReplies[key];
@@ -71,7 +79,7 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (request.method === 'GET' && url.pathname === '/health' && !url.search) {
-      return Response.json({ ok: true, protocol: 1 }, { headers: { 'Cache-Control': 'no-store' } });
+      return Response.json({ ok: true, protocol: 2 }, { headers: { 'Cache-Control': 'no-store' } });
     }
     const lookup = url.pathname === '/rooms/lookup' && request.method === 'POST' && !url.search;
     const match = roomPath.exec(url.pathname);
@@ -103,11 +111,11 @@ export class TeamIndexDurableObject {
       const entries = await this.storage.get('rooms') || {};
       return Response.json(selectRoom(entries, Date.now()), { headers: { 'Cache-Control': 'no-store' } });
     }
-    const { roomId, expiresAt } = await request.json();
+    const { roomId, expiresAt, hostTag } = await request.json();
     await this.storage.transaction(async txn => {
       const now = Date.now();
-      const entries = Object.fromEntries(Object.entries(await txn.get('rooms') || {}).filter(([, until]) => until > now));
-      if (expiresAt > now) entries[roomId] = expiresAt;
+      const entries = Object.fromEntries(Object.entries(await txn.get('rooms') || {}).filter(([, entry]) => entry.expiresAt > now));
+      if (expiresAt > now) entries[roomId] = { expiresAt, hostTag };
       else delete entries[roomId];
       await this.store(txn, entries);
     });
@@ -115,7 +123,7 @@ export class TeamIndexDurableObject {
   }
 
   async store(txn, entries) {
-    const expires = Object.values(entries);
+    const expires = Object.values(entries).map(entry => entry.expiresAt);
     if (expires.length) {
       await txn.put('rooms', entries);
       await updateAlarm(txn, Math.min(...expires));
@@ -128,7 +136,7 @@ export class TeamIndexDurableObject {
   async alarm() {
     await this.storage.transaction(async txn => {
       const now = Date.now();
-      const entries = Object.fromEntries(Object.entries(await txn.get('rooms') || {}).filter(([, until]) => until > now));
+      const entries = Object.fromEntries(Object.entries(await txn.get('rooms') || {}).filter(([, entry]) => entry.expiresAt > now));
       await this.store(txn, entries);
     });
   }
@@ -156,16 +164,8 @@ export class SyncRoomDurableObject {
       if (!this.data) return;
       const next = structuredClone(this.data);
       const sockets = ctx.getWebSockets();
-      const migrated = migratePendingRoom(next.state, () => crypto.randomUUID());
-      const pendingMigrated = migrated !== next.state;
-      next.state = migrated;
-      let changed = pendingMigrated;
-      const deletes = [];
+      let changed = false;
       for (const [hash, session] of Object.entries(next.sessions)) {
-        if (pendingMigrated) {
-          for (const id of session.replyIds) discardReply(next, ackKey(hash, id), deletes);
-          session.replyIds = [];
-        }
         if (session.connectionId && !sockets.some(socket => {
           const attached = socket.deserializeAttachment();
           return attached?.connectionId === session.connectionId && attached.sessionHash === hash;
@@ -177,9 +177,8 @@ export class SyncRoomDurableObject {
         }
       }
       if (changed) {
-        await this.save(next, { deletes });
+        await this.save(next);
         if (next.hostDisconnectedAt != null) await this.updateIndex(next, 0);
-        if (pendingMigrated) this.broadcast();
       }
     });
   }
@@ -237,7 +236,7 @@ export class SyncRoomDurableObject {
     if (!this.env.TEAM_INDEX || !data?.teamKey) return;
     try {
       await indexStub(this.env, data.teamKey).fetch('https://team-index/update', {
-        method: 'POST', body: JSON.stringify({ roomId: data.state.roomId, expiresAt })
+        method: 'POST', body: JSON.stringify({ roomId: data.state.roomId, expiresAt, hostTag: data.hostTag })
       });
     } catch { /* Room operation and invitation remain available if the index fails. */ }
   }
@@ -335,6 +334,12 @@ export class SyncRoomDurableObject {
   }
   async handshake(socket, attached, request, now) {
     const { type, requestId } = request;
+    if (type === 'device-challenge') {
+      attached.challenge = randomToken();
+      socket.serializeAttachment(attached);
+      this.send(socket, { type: 'ack', requestId, ok: true, challenge: attached.challenge });
+      return;
+    }
     if (!['create', 'join', 'resume'].includes(type)) throw new Error('請先建立或加入房間');
     if (this.closedUntil != null) throw new Error(type === 'resume' ? '房間連線已失效，請重新加入' : '房間已關閉，請使用新的房間代碼');
     if ((request.roomId != null || request.handshakeToken !== undefined) && request.roomId !== attached.roomId) {
@@ -351,10 +356,15 @@ export class SyncRoomDurableObject {
       this.close(socket, 1008, 'Invalid room credential');
       return;
     }
+    const challenge = attached.challenge;
+    attached.challenge = null;
+    socket.serializeAttachment(attached);
+    const deviceId = await verifyDevice(challenge, request);
     let session = next?.sessions[hash];
     const restoringHost = Boolean(session && next.hostDisconnectedAt != null && session.memberId === next.state.hostId);
     if (resuming || session) {
       if (!session) throw new Error('房間連線已失效，請重新加入');
+      if (session.deviceId !== deviceId) throw new Error('此房間工作階段的裝置已變更');
       if (!resuming && (session.handshakeType !== type || session.handshakeName !== request.name)) throw new Error('房間憑證與原始操作不符');
       next.state = reduceRoom(next.state, session.memberId, { type: 'connection', connected: false });
       next.state = reduceRoom(next.state, session.memberId, { type: 'connection', connected: true });
@@ -365,15 +375,16 @@ export class SyncRoomDurableObject {
       const memberId = crypto.randomUUID();
       if (type === 'create') {
         if (next) throw new Error('房間代碼已使用，請重新建立房間');
-        next = { state: createRoom({ roomId: attached.roomId, hostId: memberId, hostName: request.name }, now), lastActive: now,
-          hostDisconnectedAt: null, sessions: {} };
+        next = { state: createRoom({ roomId: attached.roomId, hostId: memberId, hostName: request.name, deviceId }, now),
+          hostTag: await hostTag(attached.roomId, deviceId, hashToken), lastActive: now, hostDisconnectedAt: null, sessions: {} };
       } else {
         if (!next) throw new Error('找不到房間，請確認房間代碼');
         if (request.teamKey !== undefined && (!isTeamKey(request.teamKey) || next.teamKey !== request.teamKey ||
           !(next.indexedUntil > now) || next.hostDisconnectedAt != null)) throw new Error('隊伍房間已變更，請使用邀請加入');
-        next.state = reduceRoom(next.state, memberId, { type: 'join', memberId, name: request.name });
+        verifyExpectedHost(request, deviceId, next.hostTag);
+        next.state = reduceRoom(next.state, memberId, { type: 'join', memberId, name: request.name, deviceId, teamKey: request.teamKey });
       }
-      session = { memberId, connectionId: attached.connectionId, lastRequestId: requestId, replyIds: [],
+      session = { memberId, deviceId, connectionId: attached.connectionId, lastRequestId: requestId, replyIds: [],
         handshakeType: type, handshakeName: request.name };
       next.sessions[hash] = session;
     }
@@ -407,11 +418,8 @@ export class SyncRoomDurableObject {
     session.lastRequestId = requestId;
     let reply;
     try {
-      if (!allowedCommands.has(type)) throw new Error('不支援的房間操作');
+      const command = roomCommand(request);
       if (type !== 'leave' && roomForMember(next.state, session.memberId).pendingApproval) throw new Error('請等待主持人核准加入');
-      const command = type === 'add-manual'
-        ? { type, memberId: crypto.randomUUID(), name: request.name }
-        : { type, memberId: request.memberId, ready: request.ready, names: request.names, revision: request.revision, drawMode: request.drawMode, preferences: request.preferences };
       next.state = reduceRoom(next.state, session.memberId, command, { now, createMemberId: () => crypto.randomUUID() });
       next.lastActive = now;
       reply = { type: 'ack', requestId, ok: true, room: roomForMember(next.state, session.memberId) };
@@ -447,7 +455,7 @@ export class SyncRoomDurableObject {
     for (const other of this.ctx.getWebSockets()) {
       const attachment = other.deserializeAttachment();
       if (removedHashes.includes(attachment?.sessionHash) || removedHashes.includes(attachment?.resumeHash)) {
-        this.send(other, { type: 'ended', message: type === 'leave' ? '已離開房間' : '主持人已將你移出房間' });
+        this.send(other, { type: 'ended', removed: type === 'remove', message: type === 'leave' ? '已離開房間' : '主持人已將你移出房間' });
         this.close(other);
       }
     }

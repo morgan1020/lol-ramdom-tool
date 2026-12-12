@@ -37,7 +37,7 @@ test('room IPC rejects foreign frames for reads and mutations', async () => {
 });
 
 const roomOptions = { action: 'join', url: 'ws://127.0.0.1:8787', roomId: 'ABCDEF', name: '玩家#TW1' };
-const roomMember = { id: 'self', name: roomOptions.name, approved: true, connected: true, ready: false };
+const roomMember = { id: 'self', name: roomOptions.name, approved: true, connected: true };
 
 async function connectFixture(fixture, action = 'join') {
   Object.assign(fixture.state, {
@@ -47,7 +47,7 @@ async function connectFixture(fixture, action = 'join') {
       members: [{ ...roomMember }], resultVersion: 0, result: null, drawMode: 'random', preferences: {}
     }
   });
-  return fixture.invoke('connect', { ...roomOptions, action });
+  return fixture.invoke('connect', { ...roomOptions, action, autoApply: true });
 }
 
 function setResult(fixture, version) {
@@ -108,6 +108,25 @@ test('未核准、隊伍變更及恢復連線的既有結果都不會套用', as
   assert.equal(allowed(), null);
 });
 
+test('重新載入頁面或已回報套用時，只消耗本機當輪授權，不影響之後的抽籤', async () => {
+  const fixture = setup();
+  fixture.controls.skipCurrentResult();
+  await connectFixture(fixture);
+  const current = async () => (await fixture.invoke('get-state')).state.authorizedResultId;
+  const first = setResult(fixture, 1);
+  assert.equal(await current(), first.id);
+  fixture.controls.skipCurrentResult();
+  assert.equal(await current(), undefined);
+  const second = setResult(fixture, 2);
+  assert.equal(await current(), second.id);
+  await fixture.invoke('command', { type: 'report-apply', resultId: first.id, status: 'failed' });
+  assert.equal(await current(), second.id);
+  await fixture.invoke('command', { type: 'report-apply', resultId: second.id, status: 'failed' });
+  assert.equal(await current(), undefined);
+  const third = setResult(fixture, 3);
+  assert.equal(await current(), third.id);
+});
+
 test('主持人只能套用自己在本機發起的那次抽籤', async () => {
   const fixture = setup({ command: () => {
     setResult(fixture, 2);
@@ -130,7 +149,9 @@ test('服務回報的房主身分無法取代本機建立房間的操作', async
   } });
   await connectFixture(fixture, 'join');
   fixture.state.room.hostId = fixture.state.memberId;
-  await confirm(fixture, { type: 'draw', revision: 1 });
+  assert.equal((await confirm(fixture, { type: 'draw', revision: 1 })).ok, false);
+  assert.equal(fixture.calls.some(([type]) => type === 'command'), false);
+  setResult(fixture, 1);
   const { state } = await fixture.invoke('get-state');
   assert.equal(state.localIsHost, undefined);
   assert.equal(fixture.controls.getAuthorizedResult(state.room.result.id, roomOptions.name), null);
@@ -138,11 +159,13 @@ test('服務回報的房主身分無法取代本機建立房間的操作', async
 
 test('room IPC never forwards actor identities or transport-only commands', async () => {
   const fixture = setup();
-  for (const type of ['connection', 'join', 'resume', '__proto__']) {
+  for (const type of ['connection', 'join', 'resume', '__proto__', 'ready', 'add-manual', 'device-challenge']) {
     assert.equal((await fixture.invoke('command', { type, memberId: 'other', connected: false })).ok, false);
   }
-  assert.equal((await fixture.invoke('command', { type: 'draw', revision: 4, actorId: 'host', results: [] })).ok, true);
-  assert.deepEqual(fixture.calls, [['command', { type: 'draw', revision: 4 }]]);
+  assert.equal((await fixture.invoke('command', { type: 'draw', revision: 4 })).ok, false);
+  await connectFixture(fixture, 'create');
+  assert.equal((await confirm(fixture, { type: 'draw', revision: 4, actorId: 'host', results: [] })).ok, true);
+  assert.deepEqual(fixture.calls.filter(([type]) => type === 'command'), [['command', { type: 'draw', revision: 4 }]]);
 });
 
 test('room IPC exposes public state and narrowly selects connection fields', async () => {
@@ -150,8 +173,9 @@ test('room IPC exposes public state and narrowly selects connection fields', asy
   const options = { action: 'join', url: 'ws://127.0.0.1:8787', roomId: 'ABCDEF', name: '玩家#TW1' };
   assert.equal((await fixture.invoke('connect', { ...options, token: 'injected', memberId: 'host' })).ok, true);
   assert.deepEqual(fixture.calls, [['connect', options]]);
-  assert.deepEqual(await fixture.invoke('get-state'), { ok: true, state: fixture.state });
+  const visible = { ...fixture.state, trustedPeers: [], trustedMemberIds: [], trustAvailable: false, trustError: '' };
+  assert.deepEqual(await fixture.invoke('get-state'), { ok: true, state: visible });
   fixture.publish(fixture.state);
-  assert.deepEqual(fixture.sent, [['sync-room:state', fixture.state]]);
+  assert.deepEqual(fixture.sent, [['sync-room:state', visible]]);
   assert.equal((await fixture.invoke('disconnect')).ok, true);
 });

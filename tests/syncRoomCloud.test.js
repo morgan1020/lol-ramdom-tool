@@ -11,6 +11,7 @@ import { runCloudSmoke } from '../scripts/sync-room-cloud-smoke.mjs';
 import { discoverSyncRoom, SyncRoomClient } from '../src/desktop/syncRoomClient.js';
 import { TeamIndexDurableObject } from '../server/cloudflare/worker.js';
 import { dropFirstHandshakeAck } from './helpers/dropFirstHandshakeAck.js';
+import { trustFixture } from './helpers/roomTrustFixture.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const artifactRoot = path.join(root, 'release', 'sync-room-cloud-test');
@@ -30,7 +31,8 @@ async function runtime(t, bindings = {}, { connectionLimit = 60 } = {}) {
   const persistence = await mkdtemp(path.join(artifactRoot, 'run-'));
   const options = convertV4MiniflareOptions({
     name: 'sync-room-test',
-    modules: ['server/cloudflare/worker.js', 'src/domain/syncRoom.js', 'src/domain/draw.js', 'src/domain/roomDiscovery.js', 'src/domain/roomVisibility.js']
+    modules: ['server/cloudflare/worker.js', 'src/domain/syncRoom.js', 'src/domain/draw.js', 'src/domain/randomIndex.js',
+      'src/domain/roomDiscovery.js', 'src/domain/roomVisibility.js', 'src/domain/roomIdentity.js']
       .map(file => ({ type: 'ESModule', path: path.join(root, file) })),
     modulesRoot: root,
     compatibilityDate: '2026-11-11',
@@ -91,6 +93,32 @@ test('Cloudflare workerd runtime：正式客戶端完成雙人同步、權限、
   assert.equal(report.checks.sameSessionReconnect, true);
   assert.equal(report.checks.identicalResults, true);
   assert.equal(report.realLcuWrites, 0);
+});
+
+test('Cloudflare 本機 runtime：配對後以簽名自動加入，休眠喚醒後仍能核對及回報套用結果', { timeout: 45000 }, async t => {
+  const { mf, base } = await runtime(t);
+  const fixture = trustFixture(t, base);
+  const { hostUser, guestUser } = await fixture.pair();
+  const host = await fixture.launch(0, { user: hostUser });
+  const guest = await fixture.launch(1, { user: guestUser });
+  const roomId = await host.create();
+  assert.equal((await guest.auto()).match.status, 'joined');
+  await waitFor(() => guest.client.getState().room?.lobbySynced);
+  assert.equal((await guest.state()).room.roomId, roomId);
+  await mf.unsafeEvictDurableObject('sync-room-test', 'SyncRoomDurableObject', { name: roomId, webSockets: 'hibernate' });
+  const { room } = await host.draw();
+  await waitFor(() => guest.client.getState().room?.result?.id === room.result.id);
+  const resultId = room.result.id;
+  const reported = await guest.command({ type: 'report-apply', resultId, status: 'applied' });
+  await waitFor(() => host.client.getState().room?.applyStatus?.[reported.memberId] === 'applied');
+  assert.equal(guest.controls.getAuthorizedResult(resultId, fixture.names[1]), null);
+  assert.deepEqual(host.controls.getAuthorizedResult(resultId, fixture.names[0]), room.result);
+  const old = guest.client.socket;
+  old.close();
+  await waitFor(() => guest.client.socket !== old && guest.client.getState().connection === 'connected');
+  assert.equal((await guest.state()).room.result.archived, true);
+  assert.equal((await guest.state()).room.applyStatus, undefined);
+  await host.command({ type: 'close' });
 });
 
 test('Cloudflare 同隊索引在主持人斷線、重連和到期時維持正確結果', { timeout: 30000 }, async t => {
@@ -186,7 +214,9 @@ test('Cloudflare workerd 加入 ACK 遺失後重試同一席位，拒絕錯誤�
 
 test('Cloudflare Worker 路由與 Origin 限制，健康檢查不建立房間', { timeout: 30000 }, async t => {
   const { mf, base } = await runtime(t);
-  assert.equal((await mf.dispatchFetch('http://localhost/health')).status, 200);
+  const health = await mf.dispatchFetch('http://localhost/health');
+  assert.equal(health.status, 200);
+  assert.deepEqual(await health.json(), { ok: true, protocol: 2 });
   for (const route of ['/rooms', '/rooms/SHORT', '/rooms/ABCDEFGHIJ', '/rooms/ABCDEF0123/extra', '/other']) {
     assert.equal((await mf.dispatchFetch(`http://localhost${route}`)).status, 404, route);
   }
@@ -201,7 +231,7 @@ test('Durable Object 以 session 授權、拒絕偽造連線事件並去重抽�
   const host = await rawClient(t, base, 'ABCDEF0123');
   const created = await host.send({ type: 'create', requestId: 1, roomId: 'ABCDEF0123', name: '測試主持人#DEMO' });
   assert.equal(created.ok, true);
-  assert.equal((await host.send({ type: 'ready', requestId: 2, ready: true })).ok, true);
+  assert.equal((await host.send({ type: 'ready', requestId: 2, ready: true })).ok, false);
   const draw = await host.send({ type: 'draw', requestId: 3 });
   assert.equal(draw.ok, true);
   assert.deepEqual(await host.send({ type: 'draw', requestId: 3 }), draw);
@@ -221,7 +251,6 @@ test('SQLite DO 持久化：重建真 runtime 後恢復 session、版本及去�
   const host = await rawClient(t, instance.base, '012345ABCD');
   const created = await host.send({ type: 'create', requestId: 1, roomId: '012345ABCD', name: '持久化測試#DEMO' });
   assert.equal(created.ok, true);
-  await host.send({ type: 'ready', requestId: 2, ready: true });
   const draw = await host.send({ type: 'draw', requestId: 3 });
   assert.equal(draw.ok, true);
   // Runtime disposal tears down real workerd, not a fake in-memory class. The
@@ -234,10 +263,9 @@ test('SQLite DO 持久化：重建真 runtime 後恢復 session、版本及去�
   assert.equal(resumedReply.memberId, created.memberId);
   assert.equal(resumedReply.room.result.archived, true);
   assert.equal(resumedReply.room.resultVersion, 1);
-  assert.equal(resumedReply.room.members[0].ready, false);
+  assert.equal(resumedReply.room.members[0].ready, undefined);
   const replay = await resumed.send({ type: 'draw', requestId: 3 });
   assert.deepEqual(replay, draw);
-  await resumed.send({ type: 'ready', requestId: 11, ready: true });
   const next = await resumed.send({ type: 'draw', requestId: 12 });
   assert.equal(next.ok, true);
   assert.equal(next.room.result.version, 2);
@@ -252,7 +280,7 @@ test('房間可重送已移出快取或超過大小上限的抽籤回覆', { tim
   const first = await host.send({ type: 'draw', requestId: 2 });
   assert.equal(first.room.resultVersion, 1);
   for (let requestId = 3; requestId <= 10; requestId++) {
-    assert.equal((await host.send({ type: 'ready', ready: true, requestId })).ok, true);
+    assert.equal((await host.send({ type: 'report-apply', resultId: first.room.result.id, status: 'applied', requestId })).ok, true);
   }
   assert.deepEqual(await host.send({ type: 'draw', requestId: 2 }), first);
 
@@ -263,7 +291,7 @@ test('房間可重送已移出快取或超過大小上限的抽籤回覆', { tim
   assert.equal(second.room.resultVersion, 2);
   assert.ok(Buffer.byteLength(JSON.stringify(second)) > 4 * 1024);
   assert.deepEqual(await host.send(command), second);
-  const latest = await host.send({ type: 'ready', ready: true, requestId: 13 });
+  const latest = await host.send({ type: 'report-apply', resultId: second.room.result.id, status: 'failed', requestId: 13 });
   assert.deepEqual(latest.room.result, second.room.result);
   await host.send({ type: 'close', requestId: 14 });
 });
@@ -290,16 +318,19 @@ test('真 workerd hibernation：保留雙 WebSocket attachment 與 session，喚
   const joined = await guest.send({ type: 'join', requestId: 1, roomId, name: '休眠朋友#DEMO' });
   assert.equal(joined.ok, true);
   await host.send({ type: 'approve', requestId: 2, memberId: joined.memberId });
-  await host.send({ type: 'ready', requestId: 3, ready: true });
-  await guest.send({ type: 'ready', requestId: 2, ready: true });
   const first = await host.send({ type: 'draw', requestId: 4 });
   assert.equal(first.ok, true);
+  const reported = await guest.send({ type: 'report-apply', status: 'applied', resultId: first.room.result.id,
+    memberId: created.memberId, requestId: 2 });
+  assert.deepEqual(reported.room.applyStatus, { [joined.memberId]: 'applied' });
+  assert.equal(reported.room.revision, first.room.revision);
   await mf.unsafeEvictDurableObject('sync-room-test', 'SyncRoomDurableObject', { name: roomId, webSockets: 'hibernate' });
   assert.equal(host.socket.readyState, WebSocket.OPEN);
   assert.equal(guest.socket.readyState, WebSocket.OPEN);
   const second = await host.send({ type: 'draw', requestId: 5 });
   assert.equal(second.ok, true);
   assert.equal(second.room.result.version, 2);
+  assert.equal(second.room.applyStatus, undefined);
   const observed = await waitFor(() => guest.messages.find(message => message.type === 'state' && message.room.result?.id === second.room.result.id));
   assert.deepEqual(observed.room.result, second.room.result);
   assert.deepEqual(await host.send({ type: 'draw', requestId: 4 }), first);
@@ -380,7 +411,7 @@ test('DO 關閉超過 128 筆回覆快取的房間時，分批清理且不留下
   // after the room retains its eight most recent small replies.
   for (const [index, peer] of peers.entries()) {
     for (let requestId = 2; requestId <= 29; requestId += 1) {
-      const reply = await peer.send({ type: 'ready', requestId, ready: true });
+      const reply = await peer.send({ type: 'draw', requestId });
       assert.equal(reply.ok, index === 0);
     }
   }
@@ -405,21 +436,19 @@ test('cloud-smoke CLI 使用真 runtime 並產生不含身分或憑證的報告'
   for (const forbidden of ['token', 'roomId', 'memberId', '#DEMO', base]) assert.equal(text.includes(forbidden), false);
 });
 
-test('休眠中的 DO 自動回應 heartbeat，維持 revision、準備與結果不變', { timeout: 30000 }, async t => {
+test('休眠中的 DO 自動回應 heartbeat，維持 revision 與結果不變', { timeout: 30000 }, async t => {
   const { mf, base } = await runtime(t);
   const roomId = '77777ABCDE';
   const host = await rawClient(t, base, roomId);
   assert.equal((await host.send({ type: 'create', requestId: 1, roomId, name: '心跳測試#DEMO' })).ok, true);
-  await host.send({ type: 'ready', requestId: 2, ready: true });
   const before = await host.send({ type: 'draw', requestId: 3 });
   assert.equal(before.ok, true);
   await mf.unsafeEvictDurableObject('sync-room-test', 'SyncRoomDurableObject', { name: roomId, webSockets: 'hibernate' });
   host.socket.send('{"type":"ping"}');
   await waitFor(() => host.messages.find(message => message.type === 'pong'));
   assert.equal(host.socket.readyState, WebSocket.OPEN);
-  // Repeating an already-true ready command is a core no-op. Its fresh ack
-  // exposes the actual current state, rather than reading an old cached reply.
-  const current = await host.send({ type: 'ready', requestId: 4, ready: true });
+  // Repeating existing preferences exposes the current state through a new ack.
+  const current = await host.send({ type: 'draw-settings', drawMode: 'random', preferences: {}, revision: before.room.revision, requestId: 4 });
   assert.equal(current.ok, true);
   assert.deepEqual(current.room, before.room);
   const after = await host.send({ type: 'draw', requestId: 5 });

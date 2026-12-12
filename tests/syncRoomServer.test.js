@@ -43,7 +43,7 @@ async function rawClient(t, url, options) {
   };
 }
 
-test('兩個本機客戶端完成核准、準備、抽籤及移除；不接觸 LCU 或 Discord', async t => {
+test('兩個本機客戶端完成核准、抽籤、套用狀態及移除，不接觸 LCU 或 Discord', async t => {
   const server = await setup(t);
   const host = client(t), guest = client(t);
   await host.connect({ url: server.url, action: 'create', name: '主持人#TW1' });
@@ -51,16 +51,18 @@ test('兩個本機客戶端完成核准、準備、抽籤及移除；不接觸 L
   await guest.connect({ url: server.url, action: 'join', roomId, name: '朋友#TW1' });
   const guestId = guest.getState().memberId;
   await assert.rejects(guest.command({ type: 'draw' }), /主持人/);
-  await assert.rejects(guest.command({ type: 'ready', ready: true }), /核准/);
+  await assert.rejects(guest.command({ type: 'report-apply', status: 'manual' }), /核准/);
   await host.command({ type: 'approve', memberId: guestId });
-  await host.command({ type: 'ready', ready: true });
-  await guest.command({ type: 'ready', ready: true });
   const room = await host.command({ type: 'draw' });
   await waitFor(() => guest.getState().room.result?.id === room.result.id);
   assert.deepEqual(guest.getState().room.result, room.result);
   assert.equal(room.result.results.length, 2);
   assert.equal(new Set(room.result.results.map(result => result.main)).size, 2);
   assert.equal(JSON.stringify(host.getState()).includes('token'), false);
+  await guest.command({ type: 'report-apply', status: 'manual', resultId: room.result.id, memberId: room.hostId });
+  await waitFor(() => host.getState().room.applyStatus?.[guestId] === 'manual');
+  assert.deepEqual(host.getState().room.applyStatus, { [guestId]: 'manual' });
+  assert.equal(host.getState().room.revision, room.revision);
   await host.command({ type: 'remove', memberId: guestId });
   await waitFor(() => guest.getState().connection === 'disconnected');
   assert.match(guest.getState().error, /移出/);
@@ -113,12 +115,11 @@ test('本機建立 ACK 遺失後重試同一席位，憑證綁定原操作與身
   assert.equal((await other.send({ ...initial, name: '其他人#TW1' })).ok, false);
   assert.equal((await other.send({ ...initial, type: 'join', roomId: state.room.roomId })).ok, false);
   assert.equal((await other.send({ ...initial, roomId: 'FFFFFFFFFF' })).ok, false);
-  await host.command({ type: 'ready', ready: true });
   const drawn = await host.command({ type: 'draw' });
   const recovered = await other.send({ ...initial, requestId: 10 });
   assert.equal(recovered.memberId, state.memberId);
   assert.equal(recovered.room.members[0].connected, true);
-  assert.equal(recovered.room.members[0].ready, false);
+  assert.equal(recovered.room.members[0].ready, undefined);
   assert.equal(recovered.room.result.archived, true);
   assert.equal(recovered.room.resultVersion, drawn.resultVersion);
 });
@@ -129,7 +130,7 @@ test('服務端以 session 身分授權並對重複抽籤 requestId 去重', asy
   const created = await host.send({ type: 'create', requestId: 1, name: '主持人#TW1' });
   assert.equal(created.ok, true);
   assert.equal(typeof created.token, 'string');
-  await host.send({ type: 'ready', requestId: 2, ready: true });
+  assert.equal((await host.send({ type: 'ready', requestId: 2, ready: true })).ok, false);
   const drawn = await host.send({ type: 'draw', requestId: 3 });
   const duplicate = await host.send({ type: 'draw', requestId: 3 });
   assert.deepEqual(duplicate, drawn);
@@ -162,7 +163,7 @@ test('同房重連保留本機開關，重新開啟只套用下一輪', async t 
   const invoke = (channel, payload) => handlers.get('sync-room:' + channel)(null, payload);
   await host.connect({ url: server.url, action: 'create', name: '主持人#TW1' });
   await host.command({ type: 'sync-lobby', names: ['主持人#TW1', name] });
-  const { state } = await invoke('connect', { action: 'join', name, url: server.url, roomId: host.getState().room.roomId });
+  const { state } = await invoke('connect', { action: 'join', name, url: server.url, roomId: host.getState().room.roomId, autoApply: true });
   assert.equal(state.autoApply, true);
   await host.command({ type: 'approve', memberId: state.memberId });
   await waitFor(() => guest.getState().room.members?.some(member => member.id === state.memberId));
@@ -228,24 +229,20 @@ test('重疊 connect 的舊失敗不會拆掉新連線，主持人 leave 能正�
   assert.equal(host.getState().room, null);
 });
 
-test('resume 取代仍在線的 session 也撤銷準備與結果，舊 socket 關閉不影響新連線', async t => {
+test('resume 取代仍在線的 session 也封存結果，舊 socket 關閉不影響新連線', async t => {
   const server = await setup(t);
   const host = await rawClient(t, server.url);
   const created = await host.send({ type: 'create', requestId: 1, name: '主持人#TW1' });
-  await host.send({ type: 'ready', requestId: 2, ready: true });
   await host.send({ type: 'draw', requestId: 3 });
   const replacement = await rawClient(t, server.url);
   const resumed = await replacement.send({ type: 'resume', requestId: 4, token: created.token });
   assert.equal(resumed.ok, true);
   assert.equal(resumed.room.result.archived, true);
   assert.equal(resumed.room.resultVersion, 1);
-  assert.equal(resumed.room.members[0].ready, false);
   assert.equal(resumed.room.members[0].connected, true);
   await waitFor(() => host.socket.readyState === 3);
-  const ready = await replacement.send({ type: 'ready', requestId: 5, ready: true });
-  assert.equal(ready.ok, true);
-  assert.equal(ready.room.members[0].connected, true);
   const drawn = await replacement.send({ type: 'draw', requestId: 6 });
+  assert.equal(drawn.room.members[0].connected, true);
   assert.equal(drawn.room.result.version, 2);
 });
 
@@ -284,22 +281,22 @@ test('訊息洪水會關閉連線，避免快速重複操作耗用服務資源',
   const host = await rawClient(t, server.url);
   await host.send({ type: 'create', requestId: 1, name: '主持人#TW1' });
   const closed = new Promise(resolve => host.socket.once('close', resolve));
-  for (let requestId = 2; requestId < 42; requestId++) host.socket.send(JSON.stringify({ type: 'ready', requestId, ready: true }));
+  for (let requestId = 2; requestId < 42; requestId++) host.socket.send(JSON.stringify({ type: 'approve', memberId: 'missing', requestId }));
   assert.equal(await closed, 1008);
 });
 
-test('心跳只回 pong，不改準備狀態、revision 或延長房間閒置期限', async t => {
+test('心跳只回 pong，不改抽籤結果、revision 或延長房間閒置期限', async t => {
   let now = 100;
   const server = await setup(t, { now: () => now, roomTtlMs: 100, heartbeatMs: 20 });
   const host = await rawClient(t, server.url);
   await host.send({ type: 'create', requestId: 1, name: '主持人#TW1' });
-  const ready = await host.send({ type: 'ready', requestId: 2, ready: true });
+  const drawn = await host.send({ type: 'draw', requestId: 2 });
   now += 90;
   host.socket.send('{"type":"ping"}');
   await waitFor(() => host.messages.some(message => message.type === 'pong'));
   const states = host.messages.filter(message => message.type === 'state');
-  assert.equal(states.at(-1).room.revision, ready.room.revision);
-  assert.equal(states.at(-1).room.members[0].ready, false);
+  assert.equal(states.at(-1).room.revision, drawn.room.revision);
+  assert.deepEqual(states.at(-1).room.result, drawn.room.result);
   now += 11;
   await waitFor(() => host.messages.some(message => message.type === 'ended'));
   assert.match(host.messages.find(message => message.type === 'ended').message, /到期/);

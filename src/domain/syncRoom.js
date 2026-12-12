@@ -26,9 +26,28 @@ export function isRoomPlayerReady(member) {
   return member.approved && (member.manual === true || member.connected);
 }
 
+export const applyStatuses = ['applied', 'failed', 'manual'];
+
+// Both servers and the client share the same command allowlist. Authentication,
+// joining and connection status remain transport-only events.
+export function roomCommand(command) {
+  const { type, memberId, revision } = command ?? {};
+  switch (type) {
+    case 'remove': return { type, memberId };
+    case 'approve': return { type, memberId, revision };
+    case 'sync-lobby': return { type, names: command.names };
+    case 'draw-settings': return { type, revision, drawMode: command.drawMode, preferences: command.preferences };
+    case 'draw': return { type, revision };
+    case 'report-apply': return { type, resultId: command.resultId, status: command.status };
+    case 'leave': case 'close': return { type };
+    default: throw new Error('不支援的房間操作');
+  }
+}
+
 function invalidate(state) {
   if (state.result) state.result = { ...state.result, archived: true };
-  for (const member of state.members) member.ready = false;
+  delete state.applyStatus;
+  delete state.applyRevision;
 }
 
 function updatePending(state, pendingMembers) {
@@ -40,25 +59,13 @@ function matchesDrawRevision(state, revision) {
   return Number.isSafeInteger(revision) && revision >= (state.drawRevision ?? state.revision) && revision <= state.revision;
 }
 
-export function migratePendingRoom(state, createMemberId) {
-  if (state.pendingMembers) return state;
-  const pendingMembers = state.members.filter(member => !member.approved);
-  if (!pendingMembers.length) return state;
-  const members = state.members.flatMap(member => {
-    if (member.approved) return [member];
-    return state.lobbySynced ? [{ ...member, id: createMemberId(), approved: true, manual: true, connected: false, ready: false }] : [];
-  });
-  const preferences = Object.fromEntries(Object.entries(state.preferences ?? {}).filter(([name]) => members.some(member => member.name === name)));
-  return { ...updatePending(state, pendingMembers), members, preferences, drawRevision: state.revision + 1 };
-}
-
-export function createRoom({ roomId, hostId, hostName }, now = Date.now()) {
+export function createRoom({ roomId, hostId, hostName, deviceId }, now = Date.now()) {
   return {
     roomId: validateId(roomId, '房間代碼'),
     hostId: validateId(hostId, '成員識別'),
     revision: 0,
     createdAt: timestamp(now),
-    members: [{ id: hostId, name: validateRiotId(hostName), approved: true, ready: false, connected: true }],
+    members: [{ id: hostId, name: validateRiotId(hostName), approved: true, connected: true, ...(deviceId ? { deviceId } : {}) }],
     pendingMembers: [],
     resultVersion: 0,
     drawMode: 'random',
@@ -100,7 +107,7 @@ export function reduceRoom(state, actorId, command, { now = Date.now(), createMe
       if (state.lobbySynced && names.length === state.members.length && names.every(name => state.members.some(entry => entry.name === name))) return state;
       next.lobbySynced = true;
       next.members = names.map(name => next.members.find(entry => entry.name === name)
-        ?? { id: createMemberId(), name, approved: true, ready: false, connected: false, manual: true });
+        ?? { id: createMemberId(), name, approved: true, connected: false, manual: true });
       prunePreferences();
       invalidate(next);
       break;
@@ -108,7 +115,7 @@ export function reduceRoom(state, actorId, command, { now = Date.now(), createMe
     case 'draw-settings': {
       requireHost();
       if (!matchesDrawRevision(state, command.revision)) throw new Error('房間狀態已變更，請確認後再設定');
-      if (!['random', 'client', 'custom'].includes(command.drawMode) || !command.preferences || typeof command.preferences !== 'object' || Array.isArray(command.preferences)) throw new Error('抽籤設定格式錯誤');
+      if (!['random', 'custom'].includes(command.drawMode) || !command.preferences || typeof command.preferences !== 'object' || Array.isArray(command.preferences)) throw new Error('抽籤設定格式錯誤');
       const names = next.members.map((entry) => entry.name);
       const entries = Object.entries(command.preferences);
       if (entries.some(([name, role]) => !names.includes(name) || !positions.includes(role)) || (command.drawMode === 'random' && entries.length)) throw new Error('抽籤設定包含無效玩家或位置');
@@ -120,31 +127,25 @@ export function reduceRoom(state, actorId, command, { now = Date.now(), createMe
       invalidate(next);
       break;
     }
-    case 'add-manual':
     case 'join': {
-      const manual = command.type === 'add-manual';
-      if (manual) requireHost();
-      if (manual && state.lobbySynced) throw new Error('請從 LoL 大廳更新名單');
       validateId(command.memberId, '成員識別');
-      if ((!manual && actorId !== command.memberId) || [...next.members, ...pendingMembers].some((entry) => entry.id === command.memberId)) throw new Error('成員識別不符或已加入房間');
+      if (actorId !== command.memberId || [...next.members, ...pendingMembers].some((entry) => entry.id === command.memberId)) throw new Error('成員識別不符或已加入房間');
       const name = validateRiotId(command.name);
       const existing = next.members.find(entry => entry.name.toLowerCase() === name.toLowerCase());
       if (state.lobbySynced && !existing) throw new Error('此 Riot ID 不在主持人讀取的 LoL 大廳名單內');
-      if (existing && (!state.lobbySynced || !existing.manual || manual)) throw new Error('此 Riot ID 已在房間內');
+      if (existing && (!state.lobbySynced || !existing.manual)) throw new Error('此 Riot ID 已在房間內');
       if (!existing && state.members.length >= 5) throw new Error('房間已達 5 人上限');
-      const joining = { id: command.memberId, name: existing?.name ?? name, approved: manual, ready: false, connected: !manual };
-      if (!manual) {
-        if (pendingMembers.some(entry => entry.name.toLowerCase() === name.toLowerCase())) throw new Error('此 Riot ID 已申請加入');
-        if (pendingMembers.length >= 4) throw new Error('等待核准的申請已滿');
-        return updatePending(state, [...pendingMembers, joining]);
-      }
-      next.members.push({ ...joining, manual: true });
-      invalidate(next);
-      break;
+      if (pendingMembers.some(entry => entry.name.toLowerCase() === name.toLowerCase())) throw new Error('此 Riot ID 已申請加入');
+      if (pendingMembers.length >= 4) throw new Error('等待核准的申請已滿');
+      const joining = { id: command.memberId, name: existing?.name ?? name, approved: false, connected: true,
+        ...(command.deviceId ? { deviceId: command.deviceId } : {}),
+        ...(command.teamKey ? { joinedTeam: command.teamKey } : {}) };
+      return updatePending(state, [...pendingMembers, joining]);
     }
     case 'approve': {
       requireHost();
       if (next.members.some(entry => entry.id === command.memberId && entry.approved)) return state;
+      if (command.revision !== undefined && !matchesDrawRevision(state, command.revision)) throw new Error('房間狀態已變更，請重新核准');
       const target = pendingMembers.find(entry => entry.id === command.memberId);
       if (!target) throw new Error('找不到要核准的玩家');
       if (!target.connected) throw new Error('申請者已離線，請等候重新連線');
@@ -152,22 +153,23 @@ export function reduceRoom(state, actorId, command, { now = Date.now(), createMe
       if (state.lobbySynced && seat === -1) throw new Error('此 Riot ID 不在主持人讀取的 LoL 大廳名單內');
       if (seat !== -1 && (!state.lobbySynced || !next.members[seat].manual)) throw new Error('此 Riot ID 已在房間內');
       if (seat === -1 && next.members.length >= 5) throw new Error('房間已達 5 人上限');
-      const approved = { ...target, name: next.members[seat]?.name ?? target.name, approved: true };
+      const { joinedTeam, ...identity } = target;
+      const approved = { ...identity, name: next.members[seat]?.name ?? target.name, approved: true };
       if (seat === -1) next.members.push(approved);
       else next.members[seat] = approved;
       next.pendingMembers = pendingMembers.filter(entry => entry.id !== target.id);
       invalidate(next);
       break;
     }
-    case 'ready': {
-      if (typeof command.ready !== 'boolean') throw new Error('準備狀態格式錯誤');
-      if (actorId === state.hostId) return state;
+    case 'report-apply': {
       if (!own?.approved) throw new Error('請等待主持人核准加入');
-      if (own.ready === command.ready) return state;
-      own.ready = command.ready;
-      // Withdrawing consent makes a previous result unsuitable for application.
-      if (!command.ready && next.result) next.result = { ...next.result, archived: true };
-      break;
+      if (!state.result || state.result.archived || state.result.id !== command.resultId) throw new Error('此抽籤結果已失效');
+      if (!applyStatuses.includes(command.status)) throw new Error('套用狀態格式錯誤');
+      if (state.applyStatus?.[actorId] === command.status) return state;
+      // This is a receipt for the current result. It must never invalidate a
+      // draw, change its consent context or allow reporting on behalf of others.
+      return { ...state, applyRevision: (state.applyRevision ?? 0) + 1,
+        applyStatus: { ...state.applyStatus, [actorId]: command.status } };
     }
     case 'connection': {
       if (typeof command.connected !== 'boolean') throw new Error('連線狀態格式錯誤');
@@ -187,6 +189,8 @@ export function reduceRoom(state, actorId, command, { now = Date.now(), createMe
         throw new Error('所有玩家中，使用 App 加入者都需通過核准並保持連線才能抽籤');
       }
       const version = state.resultVersion + 1;
+      delete next.applyStatus;
+      delete next.applyRevision;
       next.result = {
         id: `${state.roomId}:${version}`,
         version,
@@ -200,7 +204,10 @@ export function reduceRoom(state, actorId, command, { now = Date.now(), createMe
     case 'leave': {
       if (!own) return updatePending(state, pendingMembers.filter(entry => entry.id !== actorId));
       if (actorId === state.hostId) next.closed = true;
-      if (state.lobbySynced && !next.closed) Object.assign(own, { id: createMemberId(), manual: true, approved: true, connected: false });
+      if (state.lobbySynced && !next.closed) {
+        delete own.deviceId;
+        Object.assign(own, { id: createMemberId(), manual: true, approved: true, connected: false });
+      }
       else next.members = next.members.filter((entry) => entry.id !== actorId);
       prunePreferences();
       invalidate(next);
@@ -216,6 +223,7 @@ export function reduceRoom(state, actorId, command, { now = Date.now(), createMe
       if (!target) throw new Error('找不到要移除的玩家');
       if (state.lobbySynced) {
         if (target.manual) throw new Error('請從 LoL 大廳更新名單');
+        delete target.deviceId;
         Object.assign(target, { id: createMemberId(), manual: true, approved: true, connected: false });
       } else next.members = next.members.filter(entry => entry.id !== command.memberId);
       prunePreferences();

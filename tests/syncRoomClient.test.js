@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SyncRoomClient, validateSyncRoomUrl, validateRoomSnapshot } from '../src/desktop/syncRoomClient.js';
-import { createRoom } from '../src/domain/syncRoom.js';
+import { createRoom, reduceRoom } from '../src/domain/syncRoom.js';
 
 function routedSocketFixture({ wrongRoom = false, firstReply } = {}) {
   const sockets = [];
@@ -245,6 +245,22 @@ test('快照為複製，舊 revision 不覆蓋新狀態；憑證不進入快照'
   client.destroy();
 });
 
+test('同一輪的套用回報依自己的順序前進，拒絕舊回覆與不明成員', () => {
+  const client = new SyncRoomClient();
+  const created = createRoom({ roomId: 'ABCDEF', hostId: 'a', hostName: '測試#TW1' });
+  const drawn = reduceRoom(created, 'a', { type: 'draw' });
+  const first = reduceRoom(drawn, 'a', { type: 'report-apply', resultId: drawn.result.id, status: 'failed' });
+  const next = reduceRoom(first, 'a', { type: 'report-apply', resultId: drawn.result.id, status: 'applied' });
+  for (const room of [drawn, first, next, first, drawn]) client.acceptRoom(room);
+  assert.deepEqual(client.getState().room.applyStatus, { a: 'applied' });
+  assert.equal(client.getState().room.revision, drawn.revision);
+  for (const patch of [{ applyStatus: { b: 'manual' } }, { applyStatus: { a: 'pending' } }, { applyRevision: -1 },
+    { result: { ...drawn.result, archived: true } }]) {
+    assert.throws(() => validateRoomSnapshot({ ...first, ...patch }), /格式錯誤/);
+  }
+  client.destroy();
+});
+
 test('公開房間快照拒絕損壞欄位，白名單移除額外資料', () => {
   const room = createRoom({ roomId: 'ABCDEF', hostId: 'a', hostName: '測試#TW1' });
   for (const patch of [{ members: [null] }, { members: [] }, { members: Array(6).fill(room.members[0]) },
@@ -270,7 +286,7 @@ test('操作逾時不自動重送，disconnect 清除未完成操作', async () 
   client.emit({ connection: 'connected' });
   await assert.rejects(client.command({ type: 'draw' }), /不會自動重送/);
   assert.equal(sent.length, 1);
-  const pending = client.command({ type: 'ready', ready: true });
+  const pending = client.command({ type: 'draw' });
   client.disconnect();
   await assert.rejects(pending, /已中斷/);
   assert.equal(client.pending.size, 0);

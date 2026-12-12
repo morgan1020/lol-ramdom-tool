@@ -2,7 +2,13 @@ export function roomForMember(room, memberId) {
   const member = room.members.find(entry => entry.id === memberId);
   if (member?.approved && !member.manual) {
     const { pendingMembers, drawRevision, ...snapshot } = room;
-    return memberId === room.hostId && pendingMembers?.length ? { ...snapshot, pendingMembers } : snapshot;
+    if (memberId === room.hostId) return pendingMembers?.length ? { ...snapshot, pendingMembers } : snapshot;
+    // Only the host and the device owner need a guest's pairing identity.
+    return { ...snapshot, members: snapshot.members.map(entry => {
+      if (entry.id === memberId || entry.id === room.hostId) return entry;
+      const { deviceId, ...visible } = entry;
+      return visible;
+    }) };
   }
   return { roomId: room.roomId, revision: room.revision, pendingApproval: true };
 }

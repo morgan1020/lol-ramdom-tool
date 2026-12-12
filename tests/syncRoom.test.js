@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRoom, migratePendingRoom, reduceRoom } from '../src/domain/syncRoom.js';
+import { createRoom, reduceRoom } from '../src/domain/syncRoom.js';
 
 const create = () => createRoom({ roomId: 'room_1', hostId: 'host', hostName: '主持人#TW1' }, 100);
 const apply = (state, actor, type, fields = {}) => reduceRoom(state, actor, { type, ...fields }, { now: 200 });
 const join = (state, id = 'guest', name = '朋友#TW2') => apply(state, id, 'join', { memberId: id, name });
 
-test('房主設定位置會重設準備並封存結果，抽籤使用設定快照', () => {
+test('房主設定位置會封存結果，抽籤使用設定快照', () => {
   let state = readyRoom();
   state = apply(state, 'host', 'draw');
   const settings = { drawMode: 'custom', preferences: { '主持人#TW1': '上路', '朋友1#TW2': '中路' }, revision: state.revision };
@@ -16,9 +16,7 @@ test('房主設定位置會重設準備並封存結果，抽籤使用設定快�
   assert.throws(() => apply(state, 'host', 'draw-settings', { ...settings, preferences: { '主持人#TW1': '上路', '朋友1#TW2': '上路' } }), /重複/);
   state = apply(state, 'host', 'draw-settings', settings);
   assert.equal(state.result.archived, true);
-  assert.ok(state.members.every((member) => !member.ready));
   assert.equal(apply(state, 'host', 'draw-settings', { ...settings, revision: state.revision, preferences: { '朋友1#TW2': '中路', '主持人#TW1': '上路' } }), state);
-  for (const member of state.members) state = apply(state, member.id, 'ready', { ready: true });
   state = apply(state, 'host', 'draw');
   assert.deepEqual(state.result.preferences, settings.preferences);
   assert.equal(state.result.results.find((entry) => entry.name === '主持人#TW1').main, '上路');
@@ -33,14 +31,13 @@ function readyRoom(count = 2) {
     state = join(state, id, `朋友${index}#TW2`);
     state = apply(state, 'host', 'approve', { memberId: id });
   }
-  for (const member of state.members) state = apply(state, member.id, 'ready', { ready: true });
   return state;
 }
 
 test('建立房間驗證完整 Riot ID 與識別，主持人可直接抽籤', () => {
   const state = create();
   assert.equal(state.members[0].approved, true);
-  assert.equal(state.members[0].ready, false);
+  assert.equal(Object.hasOwn(state.members[0], 'ready'), false);
   assert.equal(state.createdAt, 100);
   assert.equal(state.resultVersion, 0);
   for (const hostName of ['', '沒有標籤', '名稱#', '#TW1', '名稱#TW1#多餘', '名稱\n#TW1', '名稱# TW1', 'a'.repeat(201) + '#TW1']) {
@@ -54,7 +51,7 @@ test('待核准申請有獨立上限，名稱忽略大小寫不可重複', () =>
   let state = join(create());
   assert.equal(state.members.length, 1);
   assert.equal(state.pendingMembers[0].approved, false);
-  assert.throws(() => apply(state, 'guest', 'ready', { ready: true }), /核准/);
+  assert.throws(() => apply(state, 'guest', 'report-apply', { status: 'manual' }), /核准/);
   assert.throws(() => join(state, 'other', '朋友#tw2'), /已申請/);
   assert.throws(() => apply(state, 'other', 'join', { memberId: 'impersonated', name: '其他#TW1' }), /識別/);
   assert.throws(() => join(state, 'guest', '其他#TW1'), /已加入/);
@@ -69,26 +66,18 @@ test('只有主持人可核准、抽籤或關房，陌生人無法操作', () =>
   for (const type of ['approve', 'draw', 'close']) {
     assert.throws(() => apply(state, 'guest', type, { memberId: 'guest' }), /主持人/);
   }
-  for (const type of ['ready', 'draw', 'leave', 'connection']) {
+  for (const type of ['report-apply', 'draw', 'leave', 'connection']) {
     assert.throws(() => apply(state, 'stranger', type), /不在這個房間/);
   }
   assert.throws(() => apply(state, 'host', 'approve', { memberId: 'missing' }), /找不到/);
 });
 
-test('手動玩家佔用名額，由主持人加入，不必連線或自行準備', () => {
-  let state = readyRoom();
-  const manual = { memberId: 'manual1', name: '手動1#TW' };
-  assert.throws(() => apply(state, 'guest1', 'add-manual', manual), /主持人/);
-  state = apply(state, 'host', 'add-manual', manual);
-  assert.equal(apply(state, 'host', 'draw').result.results.length, 3);
-  assert.throws(() => join(state, 'other', '手動1#tw'), /已在房間/);
-  for (const index of [2, 3]) state = apply(state, 'host', 'add-manual', { memberId: `manual${index}`, name: `手動${index}#TW` });
+test('移除舊版準備、手動塞人與客戶端偏好指令，仍限制五個席位', () => {
+  const state = readyRoom(5);
+  for (const type of ['ready', 'add-manual']) assert.throws(() => apply(state, 'host', type), /不支援/);
+  assert.throws(() => apply(state, 'host', 'draw-settings', { drawMode: 'client', preferences: {}, revision: state.revision }), /格式/);
   assert.throws(() => join(state, 'other', '其他#TW'), /5 人上限/);
-  for (const id of ['host', 'guest1']) state = apply(state, id, 'ready', { ready: true });
-  const drawn = apply(state, 'host', 'draw');
-  assert.equal(drawn.result.results.length, 5);
-  assert.equal(drawn.result.results.find((result) => result.name === manual.name).secondary, '');
-  assert.deepEqual(apply(drawn, 'host', 'remove', manual).result, { ...drawn.result, archived: true });
+  assert.throws(() => apply(state, 'host', 'sync-lobby', { names: [...state.members.map(row => row.name), '其他#TW'] }), /1～5/);
 });
 
 test('匯入 LoL 五人名單後，App 加入及離開沿用名額，抽籤須符合已確認的房間版本', () => {
@@ -117,8 +106,6 @@ test('匯入 LoL 五人名單後，App 加入及離開沿用名額，抽籤須�
   state = apply(state, 'host', 'approve', { memberId: 'guest' });
   assert.equal(state.result.archived, true);
   assert.equal(state.pendingMembers.length, 0);
-  state = apply(state, 'host', 'ready', { ready: true });
-  state = apply(state, 'guest', 'ready', { ready: true });
   assert.equal(dispatch(state, 'host', { type: 'sync-lobby', names: [...names].reverse() }), state);
   assert.throws(() => apply(state, 'host', 'draw', { revision: state.revision - 1 }), /狀態已變更/);
   const drawn = apply(state, 'host', 'draw', { revision: state.revision });
@@ -131,14 +118,13 @@ test('匯入 LoL 五人名單後，App 加入及離開沿用名額，抽籤須�
 
 test('核准後即可抽籤，正式成員斷線時暫停抽籤', () => {
   assert.equal(apply(create(), 'host', 'draw').result.results.length, 1);
-  let state = join(apply(create(), 'host', 'ready', { ready: true }));
+  let state = join(create());
   assert.equal(apply(state, 'host', 'draw').result.results.length, 1);
   state = apply(state, 'host', 'approve', { memberId: 'guest' });
-  state = apply(state, 'host', 'ready', { ready: true });
   assert.equal(apply(state, 'host', 'draw').result.results.length, 2);
   state = apply(readyRoom(), 'guest1', 'connection', { connected: false });
   assert.throws(() => apply(state, 'host', 'draw'), /所有玩家/);
-  assert.throws(() => apply(state, 'guest1', 'ready', { ready: true }), /連線中斷/);
+  assert.throws(() => apply(state, 'guest1', 'report-apply'), /連線中斷/);
 });
 
 test('1～5 人抽籤保留既有主副位規則及完整 Riot ID', () => {
@@ -157,39 +143,51 @@ test('1～5 人抽籤保留既有主副位規則及完整 Riot ID', () => {
   }
 });
 
-test('名單與連線變動撤銷準備並保留上一輪結果，重連後可直接重抽', () => {
+test('名單與連線變動保留上一輪結果，重連後可直接重抽', () => {
   const drawn = apply(readyRoom(), 'host', 'draw');
   const pending = join(drawn, 'new', '新人#TW1');
   assert.deepEqual(pending.members, drawn.members);
   assert.equal(pending.result, drawn.result);
   for (const next of [apply(pending, 'host', 'approve', { memberId: 'new' }), apply(drawn, 'guest1', 'leave'), apply(drawn, 'guest1', 'connection', { connected: false })]) {
     assert.deepEqual(next.result, { ...drawn.result, archived: true });
-    assert.ok(next.members.every((entry) => !entry.ready));
     assert.equal(next.resultVersion, 1);
   }
   const disconnected = apply(drawn, 'guest1', 'connection', { connected: false });
   const connected = apply(disconnected, 'guest1', 'connection', { connected: true });
-  assert.ok(connected.members.every((entry) => !entry.ready));
   assert.equal(apply(connected, 'host', 'draw').resultVersion, 2);
 });
 
-test('舊版同步房間移轉時還原手動席位並保留待核准連線識別', () => {
-  const { pendingMembers, ...legacy } = create();
-  legacy.lobbySynced = true;
-  legacy.members.push({ id: 'guest', name: '朋友#TW2', approved: false, ready: false, connected: true });
-  const migrated = migratePendingRoom(legacy, () => 'manual');
-  assert.deepEqual(migrated.pendingMembers, [legacy.members[1]]);
-  assert.deepEqual(migrated.members[1], { id: 'manual', name: '朋友#TW2', approved: true, manual: true, ready: false, connected: false });
-  assert.equal(apply(migrated, 'host', 'approve', { memberId: 'guest' }).members[1].id, 'guest');
-  assert.equal(migratePendingRoom(migrated, () => 'unused'), migrated);
+test('套用回報只能更新自己的當輪狀態，不改變已確認的抽籤版本', () => {
+  const initial = readyRoom(3);
+  const drawn = apply(initial, 'host', 'draw');
+  const resultId = drawn.result.id;
+  const report = { status: 'applied', resultId, memberId: 'host' };
+  const first = apply(drawn, 'guest1', 'report-apply', report);
+  assert.equal(first.revision, drawn.revision);
+  assert.equal(first.result, drawn.result);
+  assert.deepEqual(first.applyStatus, { guest1: 'applied' });
+  assert.equal(first.applyRevision, 1);
+  assert.equal(apply(first, 'guest1', 'report-apply', report), first);
+  const second = apply(first, 'guest2', 'report-apply', { ...report, status: 'manual' });
+  const third = apply(second, 'host', 'report-apply', { ...report, status: 'failed' });
+  assert.deepEqual(third.applyStatus, { guest1: 'applied', guest2: 'manual', host: 'failed' });
+  assert.equal(third.applyRevision, 3);
+  assert.throws(() => apply(initial, 'guest1', 'report-apply', report), /失效/);
+  assert.throws(() => apply(first, 'guest1', 'report-apply', { ...report, status: 'unknown' }), /格式/);
+  for (const state of [apply(third, 'host', 'draw'), apply(third, 'guest1', 'leave'),
+    apply(third, 'host', 'remove', { memberId: 'guest1' }), apply(third, 'guest1', 'connection', { connected: false })]) {
+    assert.equal(state.applyStatus, undefined);
+    assert.equal(state.applyRevision, undefined);
+    assert.throws(() => apply(state, 'guest2', 'report-apply', report), /失效/);
+  }
 });
 
-test('結果版本不因失效而重用，取消準備會保留上一輪結果', () => {
+test('結果版本不因失效而重用，斷線會保留上一輪結果', () => {
   let state = apply(readyRoom(), 'host', 'draw');
   const firstId = state.result.id;
-  state = apply(state, 'guest1', 'ready', { ready: false });
+  state = apply(state, 'guest1', 'connection', { connected: false });
   assert.equal(state.result.archived, true);
-  state = apply(state, 'guest1', 'ready', { ready: true });
+  state = apply(state, 'guest1', 'connection', { connected: true });
   state = apply(state, 'host', 'draw');
   assert.equal(state.result.version, 2);
   assert.notEqual(state.result.id, firstId);
@@ -204,12 +202,12 @@ test('主持人離開或關閉即結束房間，不轉移主持權', () => {
     assert.equal(next.closed, true);
     assert.equal(next.result, null);
     assert.equal(next.hostId, 'host');
-    assert.throws(() => apply(next, 'guest1', 'ready', { ready: true }), /已關閉/);
+    assert.throws(() => apply(next, 'guest1', 'report-apply'), /已關閉/);
     assert.throws(() => join(next, 'new', '新人#TW1'), /已關閉/);
   }
 });
 
-test('主持人可移除待核准或斷線成員，撤銷準備並保留上一輪結果', () => {
+test('主持人可移除待核准或斷線成員，保留上一輪結果', () => {
   const pending = join(create());
   assert.throws(() => apply(pending, 'guest', 'remove', { memberId: 'host' }), /主持人/);
   assert.throws(() => apply(pending, 'host', 'remove', { memberId: 'host' }), /不能移除自己/);
@@ -220,7 +218,6 @@ test('主持人可移除待核准或斷線成員，撤銷準備並保留上一�
   assert.equal(removed.revision, drawn.revision + 1);
   assert.deepEqual(removed.result, { ...drawn.result, archived: true });
   assert.equal(removed.resultVersion, drawn.resultVersion);
-  assert.ok(removed.members.every((entry) => !entry.ready));
   assert.equal(removed.closed, false);
   const disconnected = apply(drawn, 'guest1', 'connection', { connected: false });
   assert.equal(apply(disconnected, 'host', 'remove', { memberId: 'guest1' }).members.length, 1);
@@ -232,11 +229,9 @@ test('狀態更新不修改輸入、重複設定不增加 revision、拒絕畸�
   apply(state, 'guest1', 'connection', { connected: false });
   apply(state, 'host', 'draw');
   assert.deepEqual(state, original);
-  assert.equal(apply(state, 'host', 'ready', { ready: true }), state);
   assert.equal(apply(state, 'host', 'connection', { connected: true }), state);
   assert.equal(apply(state, 'host', 'approve', { memberId: 'guest1' }), state);
   assert.equal(apply(state, 'host', 'draw').revision, state.revision + 1);
-  assert.throws(() => apply(state, 'host', 'ready', { ready: 'true' }), /格式/);
   assert.throws(() => apply(state, 'host', 'connection', { connected: 1 }), /格式/);
   assert.throws(() => apply(state, 'host', 'unknown'), /不支援/);
   assert.throws(() => reduceRoom(state, 'host', null), /格式/);
