@@ -18,7 +18,7 @@ export function KnownPlayers({ names, selectedPlayers, disabled, onToggle }) {
             className={selected ? 'known-chip is-selected' : 'known-chip'}
             type="button"
             aria-pressed={selected}
-            disabled={disabled}
+            disabled={disabled || (!selected && selectedPlayers.length >= 5)}
             title={`${name} · ${selected ? '點擊取消選取' : '點擊加入名單'}`}
             onClick={() => onToggle(name)}
           >

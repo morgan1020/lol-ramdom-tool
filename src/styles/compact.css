@@ -1,0 +1,185 @@
+@media (min-width: 740px) and (max-height: 790px) {
+  .app-shell:has(.edit-roster) #workspace { margin-top: 22px; }
+  .app-shell:has(.edit-roster) .credits { padding-block: 22px 12px; }
+  .app-shell:has(.edit-roster) .draw-workspace { gap: 18px; }
+}
+
+@media (max-height: 680px) {
+  .app-header { min-height: 60px; }
+  #workspace { margin-top: 16px; }
+  .draw-workspace, .champion-flow { gap: 14px; }
+  .roster-player-card { --emblem: 68px; padding-block: 12px; gap: 4px; }
+  .draw-card-result { min-height: calc(var(--emblem) + 78px); padding-block: 8px; }
+  .credits { padding-block: 24px 14px; }
+  .dialog-header, .dialog-footer { padding-block: 12px; }
+}
+
+@media (max-width: 940px) {
+  :root { --spacing: 10px; --gutter: 24px; }
+  .app-header { gap: 24px; }
+  .workspace-summary { column-gap: 12px; font-size: 13px; }
+  .workspace-heading { gap: 12px; }
+  .workspace-controls { gap: 10px; }
+  .workspace-controls .btn { padding-inline: 14px; }
+  .player-label { font-size: 15px; }
+  .player-heading { gap: 4px; }
+  .player-tools .btn { --control: 28px; }
+  .player-tools span { padding-inline: 3px; }
+  .first-draw { gap: 24px; padding-inline: 30px; }
+  .champion-result { gap: 24px; padding-inline: 32px; }
+}
+
+@media (max-width: 739px) {
+  :root { --control: 44px; --gutter: 18px; --dialog-pad: 20px; }
+  h1 { font-size: 23px; }
+  h2 { font-size: 20px; }
+  .app-header { min-height: 68px; gap: 20px; }
+  .brand { gap: 6px; font-size: 15px; }
+  .brand img { width: 30px; height: 30px; }
+  .app-tools { gap: 0; }
+  .app-tools .btn { width: var(--control); padding-inline: 0; }
+  .app-tools span { display: none; }
+  .app-tools .btn .ui-icon { width: 20px; height: 20px; }
+  .tool-tabs { gap: 16px; }
+  .tool-tabs button { min-width: 48px; font-size: 14px; }
+  #workspace { margin-top: 20px; }
+  .workspace-heading { flex-wrap: wrap; margin-bottom: 0; }
+  .workspace-summary { min-height: auto; margin-top: 6px; gap: 2px 10px; }
+  .workspace-controls { gap: 14px; }
+  .workspace-summary .btn, .workspace-summary .text-button, .sync-room-code { --control: 44px; }
+  .workspace-summary .text-button { font-size: 13px; }
+  .first-draw { padding: 34px 24px 24px; grid-template-columns: minmax(0, 1fr); gap: 22px; }
+  .lane-fan { --width: 76px; }
+  .first-task { margin-inline: auto; width: min(100%, 430px); }
+  .first-task h2 { font-size: 22px; }
+  .first-task p { margin-bottom: 18px; }
+  .manual-add-form { gap: 8px; }
+  .edit-roster .manual-add-form { max-width: unset; }
+  .known-chip { min-height: 44px; }
+  .draw-workspace, .champion-flow { gap: 16px; }
+  .roster-card-grid { grid-template-columns: minmax(0, 1fr); width: 100%; gap: 8px; }
+  .roster-player-card {
+    --control: 44px;
+    --emblem: 30px;
+    grid-template-columns: minmax(0, 1fr) 124px 112px;
+    grid-template-rows: auto;
+    padding: 12px 14px;
+    gap: 2px 8px;
+    justify-items: start;
+    align-items: center;
+    border-radius: 16px;
+    min-height: 72px;
+  }
+  .roster-player-card:not(:has(.sync-role-picker)) { grid-template-columns: minmax(0, 1fr) 124px; }
+  .player-heading { justify-content: flex-start; grid-column: 1; min-height: 0; line-height: 1.35; }
+  .roster-player-card:not(:has(.player-status)) .player-heading { grid-row: 1 / 3; }
+  .player-heading:has(.player-tools) { flex-wrap: wrap; }
+  .player-heading .remove-player { margin-block: -5px; }
+  .player-tools .btn { --control: 44px; }
+  .player-status { font-size: 13px; grid-column: 1; grid-row: 2; align-self: start; }
+  .player-heading:not(:has(.player-tools)):has(+ .draw-card-result + .player-status) { align-self: end; }
+  .draw-card-result {
+    grid-row: 1 / 3;
+    grid-column: 2;
+    align-items: flex-start;
+    padding: 0;
+    min-height: 0;
+    gap: 4px;
+  }
+  .role-emblem { margin: 0; }
+  .role-emblem::before { display: none; }
+  .role-emblem .role-glyph, .role-emblem .ui-icon { width: 100%; height: 100%; }
+  .table-role:not(.is-secondary), .undrawn { flex-direction: row; gap: 6px; font-size: 16px; flex-wrap: nowrap; }
+  .undrawn { font-size: 14px; }
+  .table-role.is-secondary { font-size: 13px; gap: 4px; }
+  .is-secondary .role-glyph { width: 16px; height: 16px; }
+  .assignment-marker { position: static; }
+  .sync-role-picker { grid-row: 1 / 3; grid-column: 3; justify-self: end; }
+  .sync-role-picker .app-select-trigger { font-size: 14px; padding-inline: 8px; }
+  .draw-actions { row-gap: 10px; }
+  .draw-actions .action-group { gap: 8px; }
+  .primary-draw { padding-inline: 18px; }
+  .delivery { flex-wrap: wrap; gap: 2px 8px; }
+  .delivery-state { max-width: 100%; }
+  .credits, .credits:has(.project-links) { justify-content: center; gap: 4px 20px; padding-top: 30px; }
+  .project-links a { min-height: 44px; }
+  .champion-position-picker { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .champion-result { flex-direction: column; text-align: center; padding: 34px 20px; }
+  .champion-actions { margin: 0; }
+  .champion-image-frame { width: 128px; }
+  .champion-result h2 { font-size: 24px; }
+  .stats-layout { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .player-index { display: flex; overflow-x: auto; padding-bottom: 4px; }
+  .player-index button { flex: none; width: auto; max-width: 82%; }
+  .distribution li { grid-template-columns: auto minmax(0, 1fr) 62px 58px; gap: 8px; }
+  .dialog-layer { width: min(100vw - 20px, 620px); }
+  .dialog-content { max-height: calc(100dvh - 20px); }
+  .dialog-header, .dialog-footer { padding-block: 12px; }
+  .confirm-dialog { width: min(100vw - 28px, 420px); }
+  input:not([type="checkbox"]), textarea { font-size: 16px; }
+}
+
+@media (max-width: 530px) {
+  :root { --gutter: 16px; --dialog-pad: 16px; }
+  .app-header { gap: 16px; min-height: 62px; }
+  .brand span { display: none; }
+  #workspace { margin-top: 14px; }
+  .workspace-summary { column-gap: 8px; }
+  .first-draw { padding: 32px 18px 20px; }
+  .lane-fan { --width: clamp(52px, 17vw, 76px); }
+  .first-task .action-group .btn { padding-inline: 12px; }
+  .manual-add-form .btn { padding-inline: 14px; }
+  .roster-player-card {
+    --emblem: 25px;
+    grid-template-columns: minmax(0, 1fr) 92px 90px;
+    padding: 10px 10px 10px 14px;
+    gap: 2px 4px;
+  }
+  .roster-player-card:not(:has(.sync-role-picker)) { grid-template-columns: minmax(0, 1fr) 96px; }
+  .player-heading { gap: 2px; }
+  .player-label { font-size: 14px; }
+  .table-role:not(.is-secondary), .undrawn { gap: 4px; font-size: 14px; }
+  .sync-role-picker .app-select-trigger { padding-inline: 6px; font-size: 13px; }
+  .draw-actions, .draw-actions .action-group { width: 100%; gap: 10px; }
+  .draw-actions .btn:not(.discord-setup) { flex: 1 1 auto; justify-content: center; }
+  .draw-actions .action-group:has(.copy-results:only-child) { width: auto; }
+  .draw-actions .action-group { order: -1; }
+  .delivery { width: 100%; }
+  .draw-discord-menu { max-width: min(100%, 224px); }
+  .toast-wrap { inset: auto 12px 12px; max-width: calc(100vw - 24px); }
+  .inline-note { flex-wrap: wrap; }
+  .inline-note > span { flex-basis: calc(100% - 34px); }
+  .inline-note > .btn { margin-left: auto; }
+  .option-row:has(.discord-destination-picker), .option-row:has(.discord-destination-static) { display: grid; gap: 8px; }
+  .option-row > .app-select, .discord-destination-static { max-width: 100%; }
+  .tabs { gap: 16px; }
+  .tabs [role="tab"] { font-size: 14px; }
+  .settings-list li { flex-wrap: wrap; gap: 6px 10px; }
+  .settings-list .action-group { margin-left: auto; }
+  .app-select-menu { font-size: 14px; }
+  .pool-dialog .champion-position-picker button, .champion-position-picker button { padding-inline: 6px; gap: 6px; }
+  .champion-name-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 359px) {
+  :root { --dialog-pad: 14px; }
+  .app-header, .tool-tabs, .tabs { gap: 10px; }
+  .first-draw { padding-inline: 14px; }
+  .roster-player-card { grid-template-columns: minmax(0, 1fr) 80px 78px; padding-inline: 8px; }
+  .roster-player-card .undrawn .role-emblem { display: none; }
+  .sync-role-picker .app-select-trigger { padding-inline: 3px; gap: 2px; }
+  .roster-player-card .assignment-marker { display: none; }
+  .champion-position-picker button { font-size: 13px; }
+  .data-actions .btn { padding-inline: 12px; }
+}
+
+/* A virtual keyboard can leave less than one card of vertical space. */
+@media (max-height: 460px) {
+  .first-draw { grid-template-columns: minmax(0, 1fr); min-height: 0; padding: 16px; }
+  .lane-fan { display: none; }
+  .first-task { width: min(100%, 510px); margin-inline: auto; }
+  .first-task h2 { font-size: 19px; }
+  .first-task p { margin-block: 6px 10px; }
+  #workspace { margin-top: 6px; padding-block: 0; }
+  .app-header { min-height: 50px; }
+}

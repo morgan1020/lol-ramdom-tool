@@ -12,6 +12,10 @@ export function useSyncRoom() {
   const operationId = useRef(0);
   const mounted = useRef(false);
   const updates = useRef(0);
+  const clearError = useCallback(() => {
+    setError('');
+    setState(current => current.error ? { ...current, error: '' } : current);
+  }, []);
 
   useEffect(() => {
     mounted.current = true;
@@ -48,13 +52,14 @@ export function useSyncRoom() {
     const currentOperation = ++operationId.current;
     inProgress.current = true;
     setBusy(true);
-    setError('');
+    clearError();
     const before = updates.current;
     try {
       const reply = await api[method](payload);
       if (!reply?.ok) throw new Error(reply?.message || '房間操作失敗，請再試一次');
       if (mounted.current && currentOperation === operationId.current && reply.state && before === updates.current) setState(reply.state);
-      return true;
+      if (!mounted.current || currentOperation !== operationId.current) return false;
+      return reply.state ?? true;
     } catch (failure) {
       if (mounted.current && currentOperation === operationId.current) setError(failure.message || '房間操作失敗，請再試一次');
       return false;
@@ -64,7 +69,7 @@ export function useSyncRoom() {
         if (mounted.current) setBusy(false);
       }
     }
-  }, [api]);
+  }, [api, clearError]);
 
   return {
     ...state,
@@ -72,6 +77,7 @@ export function useSyncRoom() {
     initializing,
     busy,
     error: error || state.error || '',
+    clearError,
     connect: (options) => perform('connect', options),
     command: (command) => perform('command', command),
     disconnect: () => perform('disconnect', undefined, true)

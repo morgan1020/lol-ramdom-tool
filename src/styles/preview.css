@@ -1,0 +1,8 @@
+.preview { gap: 48px; padding-block: 40px 64px; }
+.preview section { display: flex; flex-direction: column; gap: 20px; }
+.preview header p { margin-top: 8px; }
+.preview-colors { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: var(--spacing); }
+.preview-colors li { display: grid; gap: 6px; }
+.preview-colors span { height: 72px; border-radius: 16px; border: 1px solid var(--line); }
+.preview-colors code { color: var(--secondary); }
+.preview .action-group { gap: 14px; }

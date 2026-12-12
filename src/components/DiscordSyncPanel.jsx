@@ -22,13 +22,13 @@ export function DiscordSyncPanel({ settings, status, onToggle, disabled = false,
   </section>;
 }
 
-export function DrawDiscordControls({ discordSync, disabled, onManage }) {
+export function DrawDiscordControls({ discordSync, disabled, onManage, round }) {
   const { settings, status } = discordSync;
-  const locked = disabled || discordSync.pending || status.state === 'sending';
+  const locked = disabled || discordSync.pending || discordSync.sending;
 
   const active = getActiveDiscordDestination(settings);
   const selected = active && settings.enabled ? active.id : 'off';
-  const summary = !active ? '未設定' : settings.enabled ? getDiscordDestinationLabel(active) : '不自動傳送';
+  const summary = !active ? '設定 Discord' : settings.enabled ? getDiscordDestinationLabel(active) : 'Discord 已關閉';
   const options = [
     { value: 'off', label: '不自動傳送' },
     ...settings.destinations.map(destination => ({
@@ -37,8 +37,18 @@ export function DrawDiscordControls({ discordSync, disabled, onManage }) {
     { value: 'manage', label: '管理 Webhook', icon: <UiIcon name="settings" /> }
   ];
 
-  return <SelectMenu className="draw-discord-menu" triggerClassName="discord-destination-trigger"
-    menuClassName="discord-destination-menu" label="Discord" displayLabel={summary} triggerIcon={status.state === 'sent' ? <span title={status.message} aria-label={status.message} role="img"><UiIcon name="check" /></span> : <UiIcon name="discord" />}
-    value={selected} options={options} disabled={locked}
-    onChange={id => id === 'manage' ? onManage() : discordSync.setDelivery(id === 'off' ? null : id)} />;
+  const current = round && round === status.round;
+  return <div className="delivery">
+    {!settings.destinations.length ?
+      <button type="button" className="btn btn-quiet discord-setup" onClick={onManage} disabled={locked}><UiIcon name="discord" />設定 Discord</button>
+      : <SelectMenu className="draw-discord-menu" triggerClassName="discord-destination-trigger"
+        menuClassName="discord-destination-menu" label="Discord" displayLabel={summary} triggerIcon={<UiIcon name="discord" />}
+        value={selected} options={options} disabled={locked}
+        onChange={id => id === 'manage' ? onManage() : discordSync.setDelivery(id === 'off' ? null : id)} />}
+    {current && <span role="status" className={'delivery-state is-' + status.state} data-notice-id="discord-delivery">
+      {status.message}
+      {status.retry && <button type="button" disabled={locked} className="text-button" onClick={() => discordSync.retry(round)}>重送</button>}
+    </span>}
+    {!current && settings.enabled && <span className="delivery-state">抽籤後自動傳送</span>}
+  </div>;
 }

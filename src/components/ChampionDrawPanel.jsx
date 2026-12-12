@@ -1,127 +1,83 @@
-import { notify, dismissNotice } from '../notifications.js';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
+import championData from '../data/champions.json';
+import positionData from '../data/champion-positions.json';
 import { drawChampion } from '../domain/drawChampion.js';
-import { preloadImage } from '../domain/preloadImage.js';
-import {
-  CHAMPION_POOL_KEYS,
-  CHAMPION_POSITION_LABELS,
-  getChampionsForPosition
-} from '../domain/championPositions.js';
+import { CHAMPION_POOL_KEYS, CHAMPION_POSITION_LABELS, getChampionsForPosition } from '../domain/championPositions.js';
+import { Button, Notice } from './Controls.jsx';
+import { ModalFrame } from './ModalFrame.jsx';
+import { RoleIcon } from './RoleIcon.jsx';
+import { UiIcon } from './UiIcon.jsx';
 
-export function ChampionDrawPanel({ championData, positionData, selectedPosition, onPositionChange }) {
-  const [result, setResult] = useState(null);
-  const [queuedResult, setQueuedResult] = useState(null);
-  const [isPreparing, setIsPreparing] = useState(true);
-  const [isRevealing, setIsRevealing] = useState(false);
-  const [revealVersion, setRevealVersion] = useState(0);
-  const [resultImageFailed, setResultImageFailed] = useState(false);
+function PoolPicker({ value, onChange }) {
+  return <div className="champion-position-picker" role="group" aria-label="選擇英雄路線">
+    {CHAMPION_POOL_KEYS.map(key => <button type="button" key={key} aria-pressed={value === key} onClick={() => onChange(key)}>
+      {key === 'ALL' ? <UiIcon name="shuffle" /> : <RoleIcon role={CHAMPION_POSITION_LABELS[key]} />}
+      {CHAMPION_POSITION_LABELS[key]}
+    </button>)}
+  </div>;
+}
 
-  const prepareRequestId = useRef(0);
-  const revealTimer = useRef(null);
+function Portrait({ champion }) {
+  const [failed, setFailed] = useState(false);
+  return <div className="champion-image-frame">
+    {champion && !failed
+      ? <img src={champion.imageUrl} alt={champion.name} onError={() => setFailed(true)} />
+      : <UiIcon name="die" />}
+  </div>;
+}
 
-  const prepareNextChampion = useCallback(async (position) => {
-    const requestId = prepareRequestId.current + 1;
-    prepareRequestId.current = requestId;
-    setQueuedResult(null);
-    setIsPreparing(true);
+export default function ChampionDrawPanel() {
+  const [position, setPosition] = useState('TOP');
+  const [pick, setPick] = useState(null);
+  const result = pick?.champion;
+  const [showPool, setShowPool] = useState(false);
+  const [query, setQuery] = useState('');
+  const label = CHAMPION_POSITION_LABELS[position];
+  let pool = [];
+  let error;
+  try { pool = getChampionsForPosition(championData.champions, positionData, position); }
+  catch (failure) { error = failure.message; }
 
-    try {
-      const pool = getChampionsForPosition(championData.champions, positionData, position);
-      const champion = drawChampion(pool);
-      const imageStatus = await preloadImage(champion.imageUrl);
-      if (prepareRequestId.current !== requestId) return;
-
-      dismissNotice('champion-prepare');
-      setQueuedResult({ champion, imageStatus });
-
-    } catch (prepareError) {
-      if (prepareRequestId.current !== requestId) return;
-      notify(prepareError.message || '準備英雄失敗', { id: 'champion-prepare', type: 'error', action: { label: '重試', onClick: () => prepareNextChampion(position) } });
-      return false;
-    } finally {
-      if (prepareRequestId.current === requestId) setIsPreparing(false);
+  function choose(next) {
+    if (next !== position) {
+      setPosition(next);
+      setPick(null);
+      setQuery('');
     }
-  }, [championData, positionData]);
-
-  useEffect(() => {
-    prepareNextChampion(selectedPosition);
-    return () => {
-      prepareRequestId.current += 1;
-    };
-  }, [prepareNextChampion, selectedPosition]);
-
-  useEffect(() => () => { clearTimeout(revealTimer.current); dismissNotice('champion-prepare'); }, []);
-
-  const handleDraw = () => {
-    if (!queuedResult || isPreparing || isRevealing) return;
-
-    clearTimeout(revealTimer.current);
-    setResult(queuedResult.champion);
-    setResultImageFailed(queuedResult.imageStatus === 'error');
-    setRevealVersion((version) => version + 1);
-    setIsRevealing(true);
-
-    notify('英雄已抽出', { id: 'champion-draw' });
-    prepareNextChampion(selectedPosition);
-    revealTimer.current = setTimeout(() => setIsRevealing(false), 240);
-  };
-
-  const handlePositionChange = (position) => {
-    clearTimeout(revealTimer.current);
-    setIsRevealing(false);
-    onPositionChange(position);
-    setResult(null);
-    setResultImageFailed(false);
-    dismissNotice('champion-prepare');
-    if (position === selectedPosition) prepareNextChampion(position);
-  };
-
-  const selectedPositionLabel = CHAMPION_POSITION_LABELS[selectedPosition];
-  const selectedPoolSize = selectedPosition === 'ALL' ? championData.champions.length : positionData.positions[selectedPosition].length;
-
-  return (
-    <section className="champion-flow" aria-labelledby="champion-draw-title">
-      <div className="flow-heading">
-        <span>獨立模式</span>
-        <h1 id="champion-draw-title">抽一位英雄</h1>
+  }
+  function draw() {
+    const champion = drawChampion(pool);
+    // A repeated hero is a new roll and may recover from an earlier image error.
+    setPick(previous => ({ champion, round: (previous?.round ?? 0) + 1 }));
+  }
+  const picker = <PoolPicker value={position} onChange={choose} />;
+  const matches = pool.filter(champion => (champion.name + champion.id).toLowerCase().includes(query.trim().toLowerCase()));
+  return <section className="champion-flow">
+    <header className="workspace-heading">
+      <div><h1>抽英雄</h1><div className="workspace-summary">{label} · {pool.length} 位英雄</div></div>
+      <Button icon="pool" onClick={() => setShowPool(true)}>英雄池一覽</Button>
+    </header>
+    {picker}
+    <Notice tone="error">{error}</Notice>
+    <article className="champion-result" aria-live="polite">
+      <Portrait key={pick?.round ?? 'empty'} champion={result} />
+      <div>
+        <h2>{result?.name ?? '這場玩誰？'}</h2>
+        <p>{result?.id ?? '從目前英雄池隨機選出一位英雄。'}</p>
       </div>
-      <div className="champion-panel">
-        <div className="champion-position-picker" role="group" aria-label="選擇英雄路線">
-          {CHAMPION_POOL_KEYS.map((position) => (
-            <button
-              key={position}
-              className={selectedPosition === position ? 'champion-position is-selected' : 'champion-position'}
-              type="button"
-              aria-pressed={selectedPosition === position}
-              onClick={() => handlePositionChange(position)}
-            >
-              {CHAMPION_POSITION_LABELS[position]}
-            </button>
-          ))}
-        </div>
-        {result ? (
-          <article key={revealVersion} className="champion-result" aria-live="polite">
-            <div className="champion-image-frame">
-              {resultImageFailed ? (
-                <span className="champion-image-fallback">{result.name}</span>
-              ) : (
-                <img src={result.imageUrl} alt={result.name} onError={() => setResultImageFailed(true)} />
-              )}
-            </div>
-            <span className="card-kicker">本次英雄</span>
-            <h3>{result.name}</h3>
-            <p className="champion-id">{result.id}</p>
-          </article>
-        ) : (
-          <div className="champion-empty" role="status">{isPreparing ? `正在準備${selectedPositionLabel}英雄…` : '按下按鈕開始抽英雄'}</div>
-        )}
-        <div className="champion-actions">
-          <button className="btn btn-primary btn-large" type="button" disabled={isPreparing || isRevealing || !queuedResult} onClick={handleDraw}>
-            {isRevealing ? '揭曉中…' : isPreparing ? '準備下一隻…' : result ? '重新抽一隻' : '開始抽英雄'}
-          </button>
-        </div>
-        <p className="champion-data-meta">資料版本：{positionData.version}　·　{selectedPositionLabel}英雄池：{selectedPoolSize} 隻</p>
+      <div className="champion-actions">
+        <Button variant="primary" icon="shuffle" disabled={!pool.length} onClick={draw}>
+          {result ? '重新抽一隻' : '開始抽英雄'}
+        </Button>
       </div>
-    </section>
-  );
+    </article>
+    {showPool && <ModalFrame title="英雄池一覽" className="pool-dialog" onClose={() => { setShowPool(false); setQuery(''); }}>
+      {picker}
+      <input aria-label="搜尋英雄" type="search" placeholder="搜尋英雄名稱或代號" value={query} onChange={event => setQuery(event.target.value)} />
+      <p>{label} · {matches.length} 位英雄</p>
+      <ul className="champion-name-grid">{matches.map(champion => <li key={champion.id}>{champion.name}</li>)}</ul>
+      {!matches.length && <p>找不到相符的英雄。</p>}
+      <p className="fine-print">分路資料版本 {positionData.version}</p>
+    </ModalFrame>}
+  </section>;
 }

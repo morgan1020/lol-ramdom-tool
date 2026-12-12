@@ -1,6 +1,5 @@
 import React from 'react';
 import { UiIcon } from './UiIcon.jsx';
-import './projectLinks.css';
 
 const repositoryUrl = 'https://github.com/morgan1020/lol-ramdom-tool';
 export function ProjectLinks() {
