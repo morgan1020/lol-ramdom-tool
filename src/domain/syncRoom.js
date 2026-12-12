@@ -191,6 +191,9 @@ export function reduceRoom(state, actorId, command, { now = Date.now(), createMe
       const version = state.resultVersion + 1;
       delete next.applyStatus;
       delete next.applyRevision;
+      // Only these sessions saw the original draw. A new device taking a
+      // manual seat is not entitled to another team's archived roster.
+      next.resultReaders = next.members.filter(player => !player.manual).map(player => player.id);
       next.result = {
         id: `${state.roomId}:${version}`,
         version,
@@ -239,7 +242,10 @@ export function reduceRoom(state, actorId, command, { now = Date.now(), createMe
     default:
       throw new Error('不支援的房間指令');
   }
-  if (next.closed) next.result = null;
+  if (next.closed) {
+    next.result = null;
+    delete next.resultReaders;
+  }
   next.revision = state.revision + 1;
   next.drawRevision = next.revision;
   return next;

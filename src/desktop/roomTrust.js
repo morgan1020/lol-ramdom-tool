@@ -43,9 +43,14 @@ export function createRoomTrust({ directory, encryption, getLobby, discover, get
     const members = room?.members ?? [];
     const trusted = members.filter(member => peers.some(peer =>
       sameDevice(peer, member) && (session.action === 'create' ? peer.canApprove : member.id === room.hostId && peer.canAutoJoin)));
+    const pairable = session?.deviceId && store?.available
+      ? [...members, ...(room?.pendingMembers ?? [])].filter(member => member.deviceId &&
+          member.id !== session.memberId && (session.action === 'create' || member.id === room.hostId))
+      : [];
     return {
       trustAvailable: !!store?.available, trustedPeers: store?.list() ?? [],
-      trustedMemberIds: trusted.map(member => member.id), trustError: store?.error || error
+      trustedMemberIds: trusted.map(member => member.id), pairableMemberIds: pairable.map(member => member.id),
+      trustError: store?.error || error
     };
   }
 

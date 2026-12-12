@@ -161,6 +161,9 @@ export function registerLobbyIpc({ ipcMain, isSender, getWindow, getRoom, source
     } catch (error) {
       return failure(error instanceof ClientError ? error.message : '套用分路失敗，請查看客戶端，不會自動重送');
     } finally {
+      // Consume this round in the main process even if the renderer never
+      // receives the IPC reply. Never consume a newer round while unwinding.
+      if (inRoom && isCurrent()) room.skipCurrentResult();
       applying = false;
       schedule(previous === undefined ? 0 : 3000);
     }
@@ -168,7 +171,15 @@ export function registerLobbyIpc({ ipcMain, isSender, getWindow, getRoom, source
 
   const register = (channel, operation) => ipcMain.handle(channel, (event, ...args) =>
     isSender(event) ? operation(...args) : failure('不允許的客戶端操作來源'));
-  register('lol:read-lobby', getLobby);
+  register('lol:read-lobby', async () => {
+    const reply = await getLobby();
+    const room = getRoom();
+    const signedIn = hasActiveRoom(room) && room.getSessionPlayerId();
+    if (reply.ok && signedIn && signedIn !== reply.lobby.localPlayerId) {
+      return failure('目前登入的帳號已變更，請離開好友同步後再重新加入。');
+    }
+    return reply;
+  });
   register('lol:set-follow', setFollow);
   register('lol:apply-roles', applyRoles);
   return {

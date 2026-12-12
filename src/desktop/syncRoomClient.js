@@ -3,8 +3,9 @@ import { validateRoomServiceUrl } from '../domain/roomInvitation.js';
 import { isTeamKey, teamKey } from '../domain/roomDiscovery.js';
 import { applyStatuses, isRoomPlayerReady, roomCommand } from '../domain/syncRoom.js';
 import { isDeviceId } from '../domain/roomIdentity.js';
+import { createRouteKey, positions } from '../domain/draw.js';
 
-const roles = new Set(['上路', '打野', '中路', '下路', '輔助']);
+const roles = new Set(positions);
 const isId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 const isCount = value => Number.isSafeInteger(value) && value >= 0;
 class RoomTransportError extends Error {}
@@ -68,8 +69,14 @@ export function validateRoomSnapshot(room) {
       return { name: assignment.name, main: assignment.main, secondary: assignment.secondary };
     });
     if (new Set(results.map(item => item.name)).size !== results.length || new Set(results.map(item => item.main)).size !== results.length) invalid();
+    if (results.length < positions.length) {
+      const routes = new Set(results.map(item => createRouteKey(item.main, item.secondary)));
+      const covered = new Set(results.flatMap(item => [item.main, item.secondary]));
+      if (routes.size !== results.length || covered.size <= results.length) invalid();
+    }
     const resultPreferences = readPreferences(value.preferences, results.map(item => item.name));
     if (Object.entries(resultPreferences).some(([name, role]) => results.find(item => item.name === name).main !== role)) invalid();
+    if (!value.archived && members.some(member => resultPreferences[member.name] !== preferences[member.name])) invalid();
     result = { id: value.id, version: value.version, createdAt: value.createdAt, results, preferences: resultPreferences, ...(value.archived ? { archived: true } : {}) };
   }
   let applied = {};

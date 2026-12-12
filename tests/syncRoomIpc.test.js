@@ -173,7 +173,7 @@ test('room IPC exposes public state and narrowly selects connection fields', asy
   const options = { action: 'join', url: 'ws://127.0.0.1:8787', roomId: 'ABCDEF', name: '玩家#TW1' };
   assert.equal((await fixture.invoke('connect', { ...options, token: 'injected', memberId: 'host' })).ok, true);
   assert.deepEqual(fixture.calls, [['connect', options]]);
-  const visible = { ...fixture.state, trustedPeers: [], trustedMemberIds: [], trustAvailable: false, trustError: '' };
+  const visible = { ...fixture.state, trustedPeers: [], trustedMemberIds: [], pairableMemberIds: [], trustAvailable: false, trustError: '' };
   assert.deepEqual(await fixture.invoke('get-state'), { ok: true, state: visible });
   fixture.publish(fixture.state);
   assert.deepEqual(fixture.sent, [['sync-room:state', visible]]);

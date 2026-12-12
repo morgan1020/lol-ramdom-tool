@@ -24,7 +24,7 @@ function setup(t, options = {}) {
   };
   const room = {
     client: { getState: () => ({ connection: 'disconnected', room: null }) },
-    getAuthorizedResult: () => null, getSessionPlayerId: () => 'a', ...options.room
+    getAuthorizedResult: () => null, getSessionPlayerId: () => 'a', skipCurrentResult() {}, ...options.room
   };
   const source = {
     read: () => team(),
@@ -189,6 +189,27 @@ test('不採用介面提供的房間結果或帳號識別，等待完整查詢�
   assert.equal(ui.writes[0].context.isCurrent(), true);
   ui.room.getSessionPlayerId = () => 'b';
   assert.equal(ui.writes[0].context.isCurrent(), false);
+});
+
+test('房間已綁定本機帳號時，換帳號即使顯示相同名稱也不能使用原房間的名單', async t => {
+  const ui = setup(t, { room: {
+    client: { getState: () => ({ connection: 'connected' }) },
+    getSessionPlayerId: () => 'different-account'
+  } });
+  const response = await ui.read();
+  assert.equal(response.ok, false);
+  assert.match(response.message, /帳號已變更/);
+  assert.equal((await ui.service.getLobby()).ok, true, '內部驗證仍需要讀取最新帳號');
+});
+
+test('房間套用權限在第一次處理完畢即失效，不能等待介面回報才撤銷', async t => {
+  let current = { id: 'room:1', results: [{ name: account, main: '打野' }] };
+  const ui = setup(t, { room: {
+    getAuthorizedResult: () => current, skipCurrentResult: () => { current = null; }
+  } });
+  assert.equal((await ui.apply([], account, 'room:1')).ok, true);
+  assert.equal((await ui.apply([], account, 'room:1')).ok, false);
+  assert.equal(ui.writes.length, 1);
 });
 
 test('視窗關閉或重新載入後取消前一次讀取、套用及跟隨', async t => {

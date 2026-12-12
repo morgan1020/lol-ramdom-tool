@@ -261,6 +261,25 @@ test('同一輪的套用回報依自己的順序前進，拒絕舊回覆與不�
   client.destroy();
 });
 
+test('同步結果也必須遵守主副位組合、分路涵蓋與本輪指定主位', () => {
+  const names = ['一號#TW', '二號#TW', '三號#TW'];
+  const base = createRoom({ roomId: 'ABCDEF', hostId: 'a', hostName: names[0] });
+  let id = 0;
+  const lobby = reduceRoom(base, 'a', { type: 'sync-lobby', names }, { createMemberId: () => 'id' + ++id });
+  const drawn = reduceRoom(lobby, 'a', { type: 'draw', revision: lobby.revision });
+  const snapshot = secondaries => ({
+    ...drawn, result: { ...drawn.result, results: names.map((name, i) => ({
+      name, main: ['上路', '打野', '中路'][i], secondary: secondaries[i]
+    })) }
+  });
+  const valid = snapshot(['輔助', '輔助', '上路']);
+  assert.doesNotThrow(() => validateRoomSnapshot(valid));
+  for (const invalid of [snapshot(['打野', '上路', '下路']), snapshot(['中路', '上路', '打野']),
+    { ...valid, drawMode: 'custom', preferences: { [names[0]]: '中路' } }]) {
+    assert.throws(() => validateRoomSnapshot(invalid), /格式錯誤/);
+  }
+});
+
 test('公開房間快照拒絕損壞欄位，白名單移除額外資料', () => {
   const room = createRoom({ roomId: 'ABCDEF', hostId: 'a', hostName: '測試#TW1' });
   for (const patch of [{ members: [null] }, { members: [] }, { members: Array(6).fill(room.members[0]) },
