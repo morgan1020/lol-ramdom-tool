@@ -8,15 +8,21 @@ export function statsBackupFilename(date = new Date()) {
   return `lol-stats-${day}.json`;
 }
 
+export function isValidPlayerName(name) {
+  return typeof name === 'string' && name.length > 0 && name.length <= 200
+    && name === name.trim() && !['__proto__', 'constructor', 'prototype'].includes(name)
+    && !/[\u0000-\u001f\u007f]/.test(name);
+}
+
 export function validateStats(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('統計資料格式錯誤');
   const entries = Object.entries(raw);
   if (entries.length > 5000) throw new Error('統計檔最多可包含 5000 位玩家');
   return Object.fromEntries(entries.map(([name, counts]) => {
-    if (!name.trim() || name !== name.trim() || name.length > 200 || ['__proto__', 'constructor', 'prototype'].includes(name) || /[\u0000-\u001f\u007f]/.test(name)) throw new Error('統計檔包含無效玩家名稱');
+    if (!isValidPlayerName(name)) throw new Error('統計檔包含無效玩家名稱');
     if (!counts || typeof counts !== 'object' || Array.isArray(counts) || Object.keys(counts).some((key) => !positions.includes(key))) throw new Error('統計檔包含未知路線或不支援的資料');
     return [name, Object.fromEntries(positions.map((position) => {
-      const value = counts[position] ?? 0;
+      const value = Object.hasOwn(counts, position) ? counts[position] : 0;
       if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1_000_000_000 || !Number.isInteger(value * 2)) throw new Error('統計次數必須是非負的整數或 0.5 倍數');
       return [position, value];
     }))];
@@ -32,7 +38,8 @@ export function parseStatsBackup(text) {
   let data;
   try { data = JSON.parse(text.replace(/^\uFEFF/, '')); }
   catch { throw new Error('無法解析 JSON 統計檔'); }
-  if (data?.format !== undefined) {
+  // 舊版純統計也可能有一位名叫 format 的玩家。
+  if (typeof data?.format === 'string') {
     if (data.format !== format || data.version !== 1 || Object.keys(data).some((key) => !['format', 'version', 'exportedAt', 'stats'].includes(key))) throw new Error('不支援的統計備份格式或版本');
     return validateStats(data.stats);
   }
