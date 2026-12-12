@@ -27,7 +27,7 @@ app.whenReady().then(async () => {
       if (!asset) return new Response('Not found', { status: 404 });
       const response = await net.fetch(pathToFileURL(asset).href);
       const headers = new Headers(response.headers);
-      headers.set('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https://ddragon.leagueoflegends.com; connect-src 'self' https://ddragon.leagueoflegends.com");
+      headers.set('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'");
       return new Response(response.body, { headers });
     });
     const webhook = 'https://discord.com/api/webhooks/123456789012345678/synthetic_storage_smoke_secret';
@@ -44,12 +44,15 @@ app.whenReady().then(async () => {
     const allowed = (event) => event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame && event.senderFrame.url === appUrl;
     registerDataIpc({ ipcMain, store, isSender: allowed, getWindow: () => window, dialog: { showSaveDialog: async () => ({ canceled: false, filePath: path.join(output, 'exported-stats.json') }) }, shell: { openPath: async () => '' } });
     ipcMain.handle('lol:read-lobby', () => ({ ok: false, message: '測試環境未連線客戶端' }));
+    ipcMain.handle('lol:set-follow', () => ({ ok: true }));
+    ipcMain.handle('app:version', () => app.getVersion());
+    ipcMain.handle('sync-room:get-state', () => ({ ok: true, state: { connection: 'disconnected' } }));
     ipcMain.handle('lol:apply-roles', () => ({ ok: false, message: '測試環境不修改客戶端' }));
     await window.loadURL(appUrl); seed.destroy();
     const run = (fn) => window.webContents.executeJavaScript(`(${fn.toString()})()`);
     await run(async () => {
-      for (let i = 0; i < 100 && !document.querySelector('.compact-app'); i++) await new Promise((resolve) => setTimeout(resolve, 40));
-      if (!document.querySelector('.compact-app')) throw new Error(document.querySelector('.data-startup')?.textContent || 'App failed to initialize');
+      for (let i = 0; i < 100 && !document.querySelector('.app-shell'); i++) await new Promise((resolve) => setTimeout(resolve, 40));
+      if (!document.querySelector('.app-shell')) throw new Error(document.querySelector('.data-startup')?.textContent || 'App failed to initialize');
       for (const key of ['lolDrawStats', 'lolDiscordSync', 'lolTheme', 'lolAutoApplyRoles']) if (localStorage.getItem(key) !== null) throw new Error('Legacy key not removed: ' + key);
       const value = await window.lolDesktop.initializeData({});
       if (!value.ok || value.value.data.stats['舊玩家#TW'].上路 !== 5) throw new Error('Legacy statistics not migrated');
@@ -62,7 +65,9 @@ app.whenReady().then(async () => {
       const edited = await window.lolDesktop.changeDataDiscord('configure', { previousId: '123456789012345678', label: '測試改名', webhookUrl: '' });
       if (!edited.ok || edited.value.discord.destinations[0].label !== '測試改名' || edited.value.discord.destinations[0].webhookUrl) throw new Error('Secret-preserving edit failed');
       await window.lolDesktop.changeDataDiscord('toggle');
-      const sent = await window.lolDesktop.sendDataDiscord([{ name: '舊玩家#TW', main: '上路', secondary: '輔助' }]);
+      const draw = [{ name: '舊玩家#TW', main: '上路', secondary: '輔助' }];
+      if ((await window.lolDesktop.sendDataDiscord(draw, 'other')).ok) throw new Error('Changed destination accepted');
+      const sent = await window.lolDesktop.sendDataDiscord(draw, '123456789012345678');
       if (!sent.ok || sent.value !== 'synthetic-message-id') throw new Error('Main-process send failed');
       await window.lolDesktop.changeDataDiscord('toggle');
       const exported = await window.lolDesktop.exportDataStats();
@@ -93,8 +98,13 @@ app.whenReady().then(async () => {
       if (value.stats['舊玩家#TW'].上路 !== 2 || value.stats['新玩家#TW'].打野 !== 3 || !value.stats['保留玩家#TW']) throw new Error('Merge or repeat-import behavior incorrect');
       const revision = value.revision;
       selectFile('not-json');
-      for (let i = 0; i < 100 && !document.querySelector('.toast.is-error'); i++) await sleep();
-      if (!document.querySelector('.toast.is-error')) throw new Error('Malformed import did not show error');
+      const errorSelector = '.toast.is-error[data-notice-id="data-action"]';
+      for (let i = 0; i < 100 && !document.querySelector(errorSelector); i++) await sleep();
+      if (!document.querySelector(errorSelector)) throw new Error('Malformed import did not show error');
+      selectFile('{}');
+      for (let i = 0; i < 100 && !document.querySelector(errorSelector)?.textContent.includes('沒有玩家紀錄'); i++) await sleep();
+      if (!document.querySelector(errorSelector)?.textContent.includes('沒有玩家紀錄') ||
+        document.querySelector('.stats-import-preview')) throw new Error('Empty import could replace the current statistics');
       value = (await window.lolDesktop.initializeData({})).value.data;
       if (value.revision !== revision) throw new Error('Invalid import changed data');
       selectFile(JSON.stringify({ '取代玩家#TW': { 中路: 4 } }));
@@ -105,7 +115,7 @@ app.whenReady().then(async () => {
       for (let i = 0; i < 100 && document.querySelector('.stats-import-preview'); i++) await sleep();
       value = (await window.lolDesktop.initializeData({})).value.data;
       if (Object.keys(value.stats).join(',') !== '取代玩家#TW' || value.discord.destinations.length !== 1) throw new Error('Replace import changed private settings or kept stale players');
-      return { preview: true, merge: true, repeatImportIdempotent: true, invalidFilePreservesData: true, replace: true };
+      return { preview: true, merge: true, repeatImportIdempotent: true, invalidFilePreservesData: true, emptyFileBlocked: true, replace: true };
     });
     const other = createWindow(); await other.loadURL(appUrl);
     const denied = await other.webContents.executeJavaScript('window.lolDesktop.saveDataStats({})');
@@ -119,7 +129,7 @@ app.whenReady().then(async () => {
     await website.loadURL(appUrl);
     await website.webContents.executeJavaScript(`(async () => {
       const sleep = () => new Promise((resolve) => setTimeout(resolve, 30));
-      for (let i = 0; i < 100 && !document.querySelector('.compact-app'); i++) await sleep();
+      for (let i = 0; i < 100 && !document.querySelector('.app-shell'); i++) await sleep();
       if (window.lolDesktop) throw new Error('Website unexpectedly has native capabilities');
       document.querySelector('[aria-label="設定"]').click(); await sleep();
       [...document.querySelectorAll('.settings-nav button')].find((button) => button.textContent === '資料與備份').click(); await sleep();
@@ -144,7 +154,7 @@ app.whenReady().then(async () => {
     if (websiteBackup.stats['網站玩家#TW'].上路 !== 3) throw new Error('Website backup invalid');
     if (await readFile(store.file, 'utf8') !== beforeWebsite) throw new Error('Website touched native data');
     website.destroy();
-    window.show(); window.focus(); window.webContents.invalidate();
+    window.webContents.invalidate();
     await new Promise((resolve) => setTimeout(resolve, 250));
     await writeFile(path.join(output, 'data-settings.png'), (await window.webContents.capturePage()).toPNG());
     const check = { realSystemEncryption: true, migratedAndCleaned: true, rendererHasNoSavedSecret: true, ciphertextOnlyOnDisk: true, mainProcessSend: true, exportStatsOnly: true, imports, websiteImportExport: true, websiteNativeIsolation: true, senderValidation: true, restart: true, externalDiscordRequests: 0 };

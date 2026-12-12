@@ -1,0 +1,168 @@
+// One Electron process per participant. Only the test controller talks to this
+// script. Both sides load the production main process, preload and renderer.
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdirSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { app, ipcMain, session } from 'electron';
+import { uiDriver } from './ui-smoke-driver.js';
+import { validateSyncRoomUrl } from '../src/desktop/syncRoomClient.js';
+
+const { ROOM_SMOKE_ROLE: role, ROOM_SMOKE_RUN: run, LOL_ROOM_SERVICE_URL: endpoint } = process.env;
+const service = new URL(validateSyncRoomUrl(endpoint));
+assert.ok(process.send && ['host', 'guest'].includes(role) && /^\d+-\d+$/.test(run) &&
+  service.protocol === 'ws:' && service.hostname === '127.0.0.1' && service.port &&
+  ['/sync', '/rooms'].includes(service.pathname), '請透過 room:ui-smoke 啟動本機測試視窗');
+const root = fileURLToPath(new URL('../', import.meta.url));
+const output = path.join(root, 'release', service.pathname === '/rooms' ? 'sync-room-cloud-ui-smoke' : 'sync-room-ui-smoke');
+const profile = path.join(output, run, role);
+mkdirSync(profile, { recursive: true });
+app.setPath('userData', profile);
+app.setPath('sessionData', profile);
+app.disableHardwareAcceleration();
+process.once('disconnect', () => app.quit());
+
+// Restrict the native room transport to this run's local server. Keep the
+// native socket so disconnect/resume exercises the real client and protocol.
+const sockets = new Set();
+const nativeFetch = globalThis.fetch;
+globalThis.fetch = (url, options) => {
+  assert.equal(new URL(url).origin, 'http://' + service.host);
+  return nativeFetch(url, options);
+};
+globalThis.WebSocket = class extends globalThis.WebSocket {
+  constructor(url, ...args) {
+    assert.equal(new URL(url).origin, service.origin);
+    super(url, ...args);
+    sockets.add(this);
+    this.addEventListener('close', () => sockets.delete(this));
+  }
+  send(message) {
+    if (fixture.failReceipt && JSON.parse(message).type === 'report-apply') {
+      fixture.failReceipt = false;
+      throw new Error('模擬本輪狀態回報中斷');
+    }
+    return super.send(message);
+  }
+};
+let blockedRequests = 0;
+app.once('ready', () => {
+  session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_, reply) => {
+    blockedRequests++;
+    reply({ cancel: true });
+  });
+});
+
+const names = ['房主#TW1', '隊友#TW2', '小石#TW3', '小葉#TW4', '小草#TW5', '新朋友#TW6'];
+const own = role === 'host' ? 0 : 1;
+const fixture = { changed: false, offline: false, failApply: false, holdDiscord: false };
+const writes = [];
+const sends = [];
+let delivery;
+const windowReady = once(app, 'browser-window-created');
+const { configureLobbyFixture } = await import('../src/desktop/main.js');
+configureLobbyFixture({
+  read() {
+    if (fixture.offline) return { ok: false, message: '模擬大廳離線' };
+    const players = [0, 1, 2, 3, fixture.changed ? 5 : 4].map(index => ({
+      id: 'fixture-' + index, name: names[index], isLeader: index === 0,
+      firstPosition: 'FILL', secondPosition: 'UNSELECTED'
+    }));
+    return { ok: true, lobby: {
+      players, localPlayerId: players[own].id, mapId: 11, queueId: 420, isCustom: false, fetchedAt: new Date().toISOString()
+    } };
+  },
+  apply(results, name, resultId, playerId) {
+    const main = results.find(row => row.name === name)?.main;
+    writes.push({ name, playerId, resultId, main });
+    if (!main || name !== names[own] || playerId !== 'fixture-' + own || fixture.failApply) {
+      return { ok: false, message: '模擬客戶端無法套用分路' };
+    }
+    return { ok: true, simulated: true };
+  }
+});
+
+async function launch() {
+  const [, win] = await windowReady;
+  const driver = uiDriver(win, output);
+  ipcMain.removeHandler('data:discord-send');
+  ipcMain.handle('data:discord-send', async (event, results, destinationId) => {
+    assert.equal(event.sender, win.webContents);
+    sends.push({ results, destinationId });
+    if (fixture.holdDiscord) {
+      delivery = Promise.withResolvers();
+      return delivery.promise;
+    }
+    return { ok: true, value: String(sends.length) };
+  });
+
+  async function initialize() {
+    await driver.run(async ({ $, cards, wait, check }, serviceUrl) => {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true, value: { writeText: async value => { window.testClipboard = value; } }
+      });
+      await wait(() => cards().length === 5 && ($('#open-sync-room:not(:disabled)') || $('.sync-room-panel')),
+        '隔離 App 沒有完整大廳', 15000);
+      const { state } = await window.lolDesktop.syncRoom.getState();
+      check(state.defaultServiceUrl === serviceUrl, '測試同步服務位址錯誤');
+      check(state.trustAvailable, '系統加密無法使用，無法測試裝置信任');
+    }, endpoint);
+  }
+  const contents = win.webContents;
+  if (!contents.getURL() || contents.isLoading()) await once(contents, 'did-finish-load');
+  await initialize();
+
+  async function handle({ action, args }) {
+    switch (action) {
+      case 'run': return driver.run(...args);
+      case 'resize': return driver.resize(...args);
+      case 'capture': {
+        assert.match(args[0], /^[a-z0-9-]+\.png$/);
+        return driver.capture(args[0]);
+      }
+      case 'fixture': Object.assign(fixture, args[0]); return;
+      case 'metrics': return { writes, sends, blockedRequests, errors: driver.errors, visible: win.isVisible() };
+      case 'fail-delivery':
+        assert.ok(delivery, '沒有待回覆的模擬 Discord 傳送');
+        fixture.holdDiscord = false;
+        delivery.resolve({ ok: false, message: '模擬傳送失敗' });
+        delivery = null;
+        return;
+      case 'disconnect': {
+        const open = [...sockets].filter(socket => socket.readyState === 1);
+        assert.equal(open.length, 1);
+        open[0].close();
+        return;
+      }
+      case 'reload': {
+        const loaded = once(contents, 'did-finish-load');
+        contents.reload();
+        await loaded;
+        return initialize();
+      }
+      // Restore Electron's normal throttling for the tray scenario.
+      case 'background': contents.setBackgroundThrottling(true); return;
+      case 'restore': app.emit('second-instance'); contents.setBackgroundThrottling(false); return;
+      default: throw new Error('未知的測試操作');
+    }
+  }
+
+  process.on('message', async request => {
+    if (request.action === 'shutdown') return app.quit();
+    if (request.action === 'close-window') return win.close();
+    try {
+      const value = await handle(request);
+      process.send({ id: request.id, value });
+    } catch (error) {
+      process.send({ id: request.id, error: error.message });
+    }
+  });
+  process.send({ id: 0 });
+}
+
+// Finish evaluating the ESM entry before Electron emits its ready event.
+void launch().catch(error => {
+  console.error(role, error.message);
+  app.exit(1);
+});

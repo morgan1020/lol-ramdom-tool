@@ -31,7 +31,8 @@ async function restorePreferences() {
   const actual = { firstPreference: current.firstPositionPreference, secondPreference: current.secondPositionPreference };
   if (JSON.stringify(actual) === JSON.stringify(baseline.preferences)) return;
   if (!writtenPreferences || JSON.stringify(actual) !== JSON.stringify(writtenPreferences)) throw new Error('Preferences changed independently; refusing to overwrite them');
-  await requestClient(baseline.connection, preferenceEndpoint, { method: 'PUT', body: baseline.preferences });
+  const body = baseline.fullTeam ? { firstPreference: baseline.preferences.firstPreference } : baseline.preferences;
+  await requestClient(baseline.connection, preferenceEndpoint, { method: 'PUT', body });
   const restored = await requestClient(baseline.connection, '/lol-lobby/v2/lobby');
   if (restored.localMember.firstPositionPreference !== baseline.preferences.firstPreference || restored.localMember.secondPositionPreference !== baseline.preferences.secondPreference) throw new Error('Preference restore verification failed');
   console.log('Original client preferences restored and verified');
@@ -47,49 +48,64 @@ try {
   });
   if (window.webContents.isLoading()) await once(window.webContents, 'did-finish-load');
   if (liveApply) {
+    if (process.argv.includes('--no-lcu')) throw new Error('Cannot use --apply-roles with --no-lcu');
     const connection = await discoverConnection();
     const lobby = await requestClient(connection, '/lol-lobby/v2/lobby');
     const own = await requestClient(connection, '/lol-summoner/v1/current-summoner');
-    baseline = { connection, id: lobby.localMember.puuid, name: own.gameName + '#' + own.tagLine, queueId: lobby.gameConfig.queueId, preferences: { firstPreference: lobby.localMember.firstPositionPreference, secondPreference: lobby.localMember.secondPositionPreference } };
+    const fullTeam = lobby.members.filter(member => !member.isBot && !member.isSpectator).length === 5;
+    const preferences = { firstPreference: lobby.localMember.firstPositionPreference, secondPreference: lobby.localMember.secondPositionPreference };
+    const restorable = ['TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'UTILITY', 'FILL', 'UNSELECTED'];
+    if (!own.puuid || own.puuid !== lobby.localMember.puuid || !restorable.includes(preferences.firstPreference) ||
+      (!fullTeam && !restorable.includes(preferences.secondPreference))) throw new Error('Cannot safely restore the current account or preferences');
+    baseline = { connection, fullTeam, id: own.puuid, name: own.gameName + '#' + own.tagLine, queueId: lobby.gameConfig.queueId, preferences };
     await writeFile(path.join(output, 'original-preferences.json'), JSON.stringify({ firstPreference: baseline.preferences.firstPreference, secondPreference: baseline.preferences.secondPreference }, null, 2));
   }
   const check = await window.webContents.executeJavaScript(`(async () => {
     const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     for (let i = 0; i < 200; i++) {
-      const candidate = document.querySelector('.role-setup, .draw-workspace');
-      if (candidate?.getAttribute('aria-busy') === 'false' && candidate.querySelector('.player-label, [role="alert"]')) break;
+      const candidate = document.querySelector('.solo-draw-workspace');
+      const reading = candidate?.querySelector('.first-task p')?.textContent.startsWith('正在讀取');
+      if (candidate?.getAttribute('aria-busy') === 'false' && !reading && candidate.querySelector('.player-label, .first-task p, [role="alert"]')) break;
       await sleep(100);
     }
-    let panel = document.querySelector('.role-setup, .draw-workspace');
+    const panel = document.querySelector('.solo-draw-workspace');
     if (!panel || typeof window.lolDesktop?.readLobby !== 'function') throw new Error('Desktop bridge or panel missing');
-    const players = [...panel.querySelectorAll('.player-label')].map((item) => item.textContent);
-    const error = panel.querySelector('[role="alert"]')?.textContent || '';
-    if (!players.length && !error) throw new Error('Client read did not settle');
+    const playerCount = panel.querySelectorAll('.player-label').length;
+    const error = panel.querySelector('[role="alert"], .first-task p')?.textContent || '';
+    if (!playerCount && (!error || error.startsWith('正在讀取') || ${liveApply})) throw new Error('Client read did not settle');
     let drawn = false;
     let appliedMessage = '';
     let applySucceeded = false;
     let ownDraw = [];
-    if (players.length) {
-      const applyToggle = panel.querySelector('[aria-label="抽完更新我的 LoL 分路"]');
+    if (playerCount) {
+      const applyToggle = panel.querySelector('[aria-label="自動套用我的分路"]');
       if (!applyToggle || applyToggle.getAttribute('aria-checked') === 'true') throw new Error('Auto-apply must default to off in a fresh profile');
-      if (${liveApply}) { applyToggle.click(); await sleep(50); }
-      panel.querySelector('.finish-setup').click();
-      for (let i = 0; i < 100 && !document.querySelector('.draw-workspace'); i++) await sleep(50);
-      panel = document.querySelector('.draw-workspace');
-      panel.querySelector('.primary-draw').click();
-      for (let i = 0; i < 250 && panel.querySelector('.primary-draw').textContent !== '重新抽籤'; i++) await sleep(100);
-      drawn = panel.querySelector('.primary-draw').textContent === '重新抽籤';
-      if (!drawn) throw new Error(panel.querySelector('[role="alert"]')?.textContent || 'Draw did not complete');
-      if (document.querySelectorAll('.roster-card-grid [data-player-id]').length !== players.length) throw new Error('Result count mismatch');
       if (${liveApply}) {
-        for (let i = 0; i < 250 && panel.getAttribute('aria-busy') !== 'false'; i++) await sleep(100);
-        appliedMessage = document.querySelector('[data-notice-id="apply-roles"]')?.textContent || '';
-        applySucceeded = Boolean(document.querySelector('[data-notice-id="apply-roles"].is-success'));
-        const ownCard = [...document.querySelectorAll('.roster-card-grid [data-player-id]')].find((card) => card.dataset.playerId === ${JSON.stringify(baseline?.name || '')});
-        ownDraw = [...(ownCard?.querySelectorAll('.table-role > span:last-child') || [])].map((role) => role.textContent);
+        applyToggle.click();
+        for (let i = 0; i < 100 && applyToggle.getAttribute('aria-checked') !== 'true'; i++) await sleep(50);
+        if (applyToggle.getAttribute('aria-checked') !== 'true' || ((playerCount === 5) !== ${Boolean(baseline?.fullTeam)}) ||
+            panel.querySelector('.is-own-result')?.dataset.playerId !== ${JSON.stringify(baseline?.name || '')}) {
+          throw new Error('Account or auto-apply setting changed');
+        }
+      }
+      const draw = panel.querySelector('.primary-draw:not(:disabled)');
+      if (!draw) throw new Error('Draw not available');
+      draw.click();
+      for (let i = 0; i < 250; i++) {
+        if (panel.querySelector('[data-notice-id="draw-error"]')) break;
+        if (panel.getAttribute('aria-busy') === 'false' && panel.querySelector('.has-result')) break;
+        await sleep(100);
+      }
+      drawn = panel.querySelectorAll('.roster-card-grid .has-result').length === playerCount;
+      if (!drawn) throw new Error(panel.querySelector('[data-notice-id="draw-error"]')?.textContent || 'Draw did not complete');
+      if (${liveApply}) {
+        appliedMessage = panel.querySelector('[data-notice-id="apply-roles"]')?.textContent || '';
+        const ownCard = panel.querySelector('.is-own-result');
+        applySucceeded = Boolean(ownCard?.querySelector('.receipt.applied'));
+        ownDraw = [...(ownCard?.querySelectorAll('.table-role .role-text') || [])].map(role => role.textContent);
       }
     }
-    return { bridge: true, players, error, drawn, appliedMessage, applySucceeded, ownDraw, nodeExposed: typeof window.require !== 'undefined' };
+    return { bridge: true, playerCount, error, drawn, appliedMessage, applySucceeded, ownDraw, nodeExposed: typeof window.require !== 'undefined' };
   })()`);
   if (liveApply && check.drawn) {
     const roles = { 上路: 'TOP', 打野: 'JUNGLE', 中路: 'MIDDLE', 下路: 'BOTTOM', 輔助: 'UTILITY' };
@@ -107,17 +123,15 @@ try {
   const website = await webWindow.webContents.executeJavaScript(`(async () => {
     const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     for (let i = 0; i < 50 && !document.querySelector('#player-name'); i++) await sleep(100);
-    if (window.lolDesktop || document.querySelector('.source-switch') || document.querySelector('.auto-apply-control')) throw new Error('Desktop controls leaked into website');
+    if (window.lolDesktop || document.querySelector('#open-sync-room, [aria-label="自動套用我的分路"]')) throw new Error('Desktop controls leaked into website');
     const input = document.querySelector('#player-name');
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '網站測試玩家');
     input.dispatchEvent(new Event('input', { bubbles: true }));
     await sleep(50);
-    [...document.querySelectorAll('button')].find((button) => button.textContent === '加入').click();
-    await sleep(50);
-    document.querySelector('.finish-setup').click();
+    input.form.requestSubmit();
     await sleep(50);
     document.querySelector('.primary-draw').click();
-    for (let i = 0; i < 50 && document.querySelector('.primary-draw').textContent !== '重新抽籤'; i++) await sleep(100);
+    for (let i = 0; i < 50 && !document.querySelector('.has-result'); i++) await sleep(100);
     if (document.querySelectorAll('.table-role').length !== 2) throw new Error('Website manual draw failed');
     return { desktopControls: false, manualDraw: true };
   })()`);
