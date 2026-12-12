@@ -24,3 +24,15 @@ test('空英雄池會拋出明確錯誤', () => {
 test('非陣列英雄池會拋出格式錯誤', () => {
   assert.throws(() => drawChampion(null), /英雄池格式錯誤/);
 });
+
+test('英雄池大小不整除亂數範圍時捨棄尾段再抽', t => {
+  const pool = [...champions, { id: 'Akali' }];
+  const values = [2 ** 32 - 1, 2];
+  t.mock.method(globalThis.crypto, 'getRandomValues', sample => {
+    assert.ok(values.length);
+    sample[0] = values.shift();
+    return sample;
+  });
+  assert.equal(drawChampion(pool).id, 'Akali');
+  assert.equal(values.length, 0);
+});

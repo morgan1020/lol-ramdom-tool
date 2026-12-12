@@ -1,38 +1,16 @@
+import { randomIndex } from './randomIndex.js';
+
 export const positions = ['上路', '打野', '中路', '下路', '輔助'];
 
 export const SECONDARY_ROLE_ERROR_MESSAGE = '無法生成符合副位路線唯一性與位置覆蓋條件的結果，請重試';
 
-function randomIndex(max) {
-  if (!Number.isInteger(max) || max <= 0) {
-    throw new Error('隨機範圍必須是正整數');
-  }
-
-  const cryptoObject = globalThis.crypto;
-  if (cryptoObject?.getRandomValues) {
-    const array = new Uint32Array(1);
-    cryptoObject.getRandomValues(array);
-    return array[0] % max;
-  }
-
-  return Math.floor(Math.random() * max);
-}
-
-function shuffle(items) {
-  const copy = [...items];
-  for (let i = copy.length - 1; i > 0; i -= 1) {
-    const j = randomIndex(i + 1);
-    [copy[i], copy[j]] = [copy[j], copy[i]];
-  }
-  return copy;
-}
-
 export function validatePlayers(playerNames) {
-  if (!Array.isArray(playerNames)) {
+  if (!Array.isArray(playerNames) || playerNames.some(name => typeof name !== 'string')) {
     throw new Error('玩家名單格式錯誤');
   }
 
   const cleaned = playerNames
-    .map((name) => String(name || '').trim())
+    .map((name) => name.trim())
     .filter(Boolean);
 
   if (cleaned.length === 0) {
@@ -56,9 +34,12 @@ export function createRouteKey(main, secondary) {
 }
 
 export function validatePreferredRoles(names, preferredRoles) {
-  const constrainedRoles = names
-    .map((name) => preferredRoles[name])
-    .filter(Boolean);
+  if (!preferredRoles || typeof preferredRoles !== 'object' || Array.isArray(preferredRoles)) {
+    throw new Error('指定位置格式錯誤');
+  }
+  const roles = names.map(name => Object.hasOwn(preferredRoles, name) ? preferredRoles[name] ?? '' : '');
+  if (roles.some(role => typeof role !== 'string')) throw new Error('指定位置格式錯誤');
+  const constrainedRoles = roles.filter(Boolean);
 
   const invalidRoles = constrainedRoles.filter((role) => !positions.includes(role));
   if (invalidRoles.length > 0) {
@@ -69,62 +50,50 @@ export function validatePreferredRoles(names, preferredRoles) {
   if (duplicatedRoles.length > 0) {
     throw new Error(`指定位置重複：${[...new Set(duplicatedRoles)].join('、')}`);
   }
+  return roles;
 }
 
-function canCoverEnoughPositions(results) {
-  const coveredPositions = new Set(results.flatMap((result) => [result.main, result.secondary]));
-  return coveredPositions.size >= results.length + 1;
-}
-
-function buildSecondaryRoles(results) {
-  const usedRouteKeys = new Set();
-
-  function assignAt(index) {
-    if (index === results.length) {
-      return canCoverEnoughPositions(results);
+// 前 count 個索引依序代表各玩家的主位，其餘是沒人抽到的分路。
+// 相同人數可共用所有合法的副位排列，無須依玩家名稱或實際主位重算。
+function secondaryLayouts(count) {
+  const layouts = [];
+  function visit(picks) {
+    const player = picks.length;
+    if (player === count) {
+      if (picks.some(role => role >= count)) layouts.push(picks);
+      return;
     }
-
-    const result = results[index];
-    const choices = shuffle(positions.filter((position) => position !== result.main));
-    for (const secondary of choices) {
-      const routeKey = createRouteKey(result.main, secondary);
-      if (usedRouteKeys.has(routeKey)) continue;
-
-      result.secondary = secondary;
-      usedRouteKeys.add(routeKey);
-      if (assignAt(index + 1)) return true;
-      usedRouteKeys.delete(routeKey);
-      result.secondary = '';
+    for (let role = 0; role < positions.length; role++) {
+      // 主位各異，因此只有互換主副位才會出現相同的無序組合。
+      if (role === player || picks[role] === player) continue;
+      visit([...picks, role]);
     }
-
-    result.secondary = '';
-    return false;
   }
-
-  if (!assignAt(0)) {
-    throw new Error(SECONDARY_ROLE_ERROR_MESSAGE);
-  }
+  visit([]);
+  return layouts;
 }
 
-export function drawAssignments(playerNames, preferredRoles = {}) {
+const layoutsByCount = new Map();
+
+export function drawAssignments(playerNames, preferredRoles = {}, pickIndex = randomIndex) {
   const names = validatePlayers(playerNames);
-  validatePreferredRoles(names, preferredRoles);
+  const fixed = validatePreferredRoles(names, preferredRoles);
+  const available = positions.filter(role => !fixed.includes(role));
+  const mains = fixed.map(role => role || available.splice(pickIndex(available.length), 1)[0]);
 
-  const constrainedRoles = names
-    .map((name) => preferredRoles[name])
-    .filter(Boolean);
-  const shuffledRemainingPositions = shuffle(positions.filter((position) => !constrainedRoles.includes(position)));
-  let nextRandomPosition = 0;
-
-  const results = names.map((name) => ({
-    name,
-    main: preferredRoles[name] || shuffledRemainingPositions[nextRandomPosition++],
-    secondary: ''
-  }));
-
+  let secondaries = [];
   if (names.length < positions.length) {
-    buildSecondaryRoles(results);
+    const count = names.length;
+    if (!layoutsByCount.has(count)) layoutsByCount.set(count, secondaryLayouts(count));
+    const layouts = layoutsByCount.get(count);
+    if (!layouts.length) throw new Error(SECONDARY_ROLE_ERROR_MESSAGE);
+    const roles = [...mains, ...available];
+    secondaries = layouts[pickIndex(layouts.length)].map(index => roles[index]);
   }
 
-  return results;
+  return names.map((name, index) => ({
+    name,
+    main: mains[index],
+    secondary: secondaries[index] ?? ''
+  }));
 }
