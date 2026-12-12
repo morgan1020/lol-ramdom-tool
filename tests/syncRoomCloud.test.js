@@ -244,6 +244,30 @@ test('SQLite DO 持久化：重建真 runtime 後恢復 session、版本及去�
   await resumed.send({ type: 'close', requestId: 13 });
 });
 
+test('房間可重送已移出快取或超過大小上限的抽籤回覆', { timeout: 30000 }, async t => {
+  const { base } = await runtime(t);
+  const host = await rawClient(t, base, 'ABCDEF9876');
+  const name = '房主#TEST';
+  await host.send({ type: 'create', name, requestId: 1 });
+  const first = await host.send({ type: 'draw', requestId: 2 });
+  assert.equal(first.room.resultVersion, 1);
+  for (let requestId = 3; requestId <= 10; requestId++) {
+    assert.equal((await host.send({ type: 'ready', ready: true, requestId })).ok, true);
+  }
+  assert.deepEqual(await host.send({ type: 'draw', requestId: 2 }), first);
+
+  const names = [name, ...['甲', '乙', '丙', '丁'].map(letter => letter.repeat(190) + '#TEST')];
+  const synced = await host.send({ type: 'sync-lobby', names, requestId: 11 });
+  const command = { type: 'draw', revision: synced.room.revision, requestId: 12 };
+  const second = await host.send(command);
+  assert.equal(second.room.resultVersion, 2);
+  assert.ok(Buffer.byteLength(JSON.stringify(second)) > 4 * 1024);
+  assert.deepEqual(await host.send(command), second);
+  const latest = await host.send({ type: 'ready', ready: true, requestId: 13 });
+  assert.deepEqual(latest.room.result, second.room.result);
+  await host.send({ type: 'close', requestId: 14 });
+});
+
 test('DO alarm 清理主持人離線房間，舊 token 不能復活房間', { timeout: 30000 }, async t => {
   const { base } = await runtime(t, { HOST_DISCONNECT_GRACE_MS: '100', ROOM_TTL_MS: '10000' });
   const host = await rawClient(t, base, '00000ABCDE');
@@ -352,15 +376,15 @@ test('DO 關閉超過 128 筆回覆快取的房間時，分批清理且不留下
     assert.equal(handshake.ok, true);
     peers.push(peer); tokens.push(handshake.token);
   }
-  // 26 replies for each of 5 sessions exceeds the KV API's 128-key delete
-  // batch ceiling while remaining below the per-socket 30 messages/sec limit.
+  // 140 replies across five sessions still exceed 128 separate keys
+  // after the room retains its eight most recent small replies.
   for (const [index, peer] of peers.entries()) {
-    for (let requestId = 2; requestId <= 27; requestId += 1) {
+    for (let requestId = 2; requestId <= 29; requestId += 1) {
       const reply = await peer.send({ type: 'ready', requestId, ready: true });
       assert.equal(reply.ok, index === 0);
     }
   }
-  assert.equal((await peers[0].send({ type: 'close', requestId: 28 })).ok, true);
+  assert.equal((await peers[0].send({ type: 'close', requestId: 30 })).ok, true);
   const resumed = await rawClient(t, base, roomId);
   assert.equal((await resumed.send({ type: 'resume', requestId: 30, token: tokens[0] })).ok, false);
 });

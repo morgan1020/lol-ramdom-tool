@@ -11,11 +11,39 @@ const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0'
 const randomToken = () => hex(crypto.getRandomValues(new Uint8Array(32)));
 const hashToken = async token => hex(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(token))));
 const ackKey = (hash, id) => `ack:${hash}:${id}`;
+// Bound the extra data rewritten with each room update across all sessions.
+const maxInlineReplies = 8;
+const maxInlineReplyBytes = 4 * 1024;
 const option = (env, key, fallback) => {
   const value = Number(env[key]);
   return Number.isSafeInteger(value) && value > 0 ? value : fallback;
 };
 const indexStub = (env, key) => env.TEAM_INDEX.get(env.TEAM_INDEX.idFromName(key));
+
+function discardReply(data, key, deletes) {
+  if (data.recentReplies?.[key]) delete data.recentReplies[key];
+  else deletes.push(key);
+}
+
+function rememberReply(data, hash, reply, writes, deletes) {
+  const ids = data.sessions[hash].replyIds;
+  ids.push(reply.requestId);
+  if (ids.length > 128) discardReply(data, ackKey(hash, ids.shift()), deletes);
+
+  const key = ackKey(hash, reply.requestId);
+  if (encoder.encode(JSON.stringify(reply)).byteLength > maxInlineReplyBytes) {
+    writes.push([key, reply]);
+    return;
+  }
+  const recent = data.recentReplies ??= {};
+  const keys = Object.keys(recent);
+  if (keys.length >= maxInlineReplies) {
+    const oldest = keys[0];
+    writes.push([oldest, recent[oldest]]);
+    delete recent[oldest];
+  }
+  recent[key] = structuredClone(reply);
+}
 
 async function updateAlarm(storage, deadline) {
   if (await storage.getAlarm() === deadline) return;
@@ -135,7 +163,7 @@ export class SyncRoomDurableObject {
       const deletes = [];
       for (const [hash, session] of Object.entries(next.sessions)) {
         if (pendingMigrated) {
-          deletes.push(...session.replyIds.map(id => ackKey(hash, id)));
+          for (const id of session.replyIds) discardReply(next, ackKey(hash, id), deletes);
           session.replyIds = [];
         }
         if (session.connectionId && !sockets.some(socket => {
@@ -365,15 +393,17 @@ export class SyncRoomDurableObject {
     this.broadcast();
   }
   async command(socket, attached, request, now) {
-    if (!this.currentSession(socket)) throw new Error('連線已失效');
+    const current = this.currentSession(socket);
+    if (!current) throw new Error('連線已失效');
+    const { requestId, type } = request;
+    if (current.replyIds.includes(requestId)) {
+      const key = ackKey(attached.sessionHash, requestId);
+      const saved = this.data.recentReplies?.[key] ?? await this.ctx.storage.get(key);
+      if (saved) { this.send(socket, roomReplyForMember(saved, this.data.state, current.memberId)); return; }
+    }
+    if (requestId <= current.lastRequestId) throw new Error('操作已過期，請確認目前房間狀態');
     const next = structuredClone(this.data);
     const session = next.sessions[attached.sessionHash];
-    const { requestId, type } = request;
-    if (session.replyIds.includes(requestId)) {
-      const saved = await this.ctx.storage.get(ackKey(attached.sessionHash, requestId));
-      if (saved) { this.send(socket, roomReplyForMember(saved, next.state, session.memberId)); return; }
-    }
-    if (requestId <= session.lastRequestId) throw new Error('操作已過期，請確認目前房間狀態');
     session.lastRequestId = requestId;
     let reply;
     try {
@@ -395,15 +425,13 @@ export class SyncRoomDurableObject {
       const removedId = type === 'leave' ? session.memberId : request.memberId;
       for (const [hash, removed] of Object.entries(next.sessions)) if (removed.memberId === removedId) {
         removedHashes.push(hash);
-        deletes.push(...removed.replyIds.map(id => ackKey(hash, id)));
+        for (const id of removed.replyIds) discardReply(next, ackKey(hash, id), deletes);
         delete next.sessions[hash];
       }
     }
     const writes = [];
     if (next.sessions[attached.sessionHash]) {
-      session.replyIds.push(requestId);
-      if (session.replyIds.length > 128) deletes.push(ackKey(attached.sessionHash, session.replyIds.shift()));
-      writes.push([ackKey(attached.sessionHash, requestId), reply]);
+      rememberReply(next, attached.sessionHash, reply, writes, deletes);
     }
     const previous = this.data;
     if (reply.ok && type === 'sync-lobby' && this.env.TEAM_INDEX) {
