@@ -72,7 +72,7 @@ button.sync-room-code:hover { text-decoration: underline; text-underline-offset:
   aspect-ratio: 1;
   align-self: flex-end;
   margin-left: auto;
-  background: url(/favicon-dice.png) center / contain no-repeat;
+  background: url(/dice-128.png) center / contain no-repeat;
 }
 @media (hover: hover) {
   .first-draw:hover .lane-fan span { transform: translateX(calc(var(--slot) * 42%)) rotate(calc(var(--slot) * 14deg)); }

@@ -18,7 +18,7 @@ LOL Random Tool is not endorsed by Riot Games and does not reflect the views or 
 
 ## 專案骰子圖示
 
-`public/favicon-dice.png` 由專案擁有者使用 ChatGPT Image 文生圖產生（擁有者於 2026-10-29 確認），非取自 Riot／CommunityDragon。此圖示隨本專案以 MIT 條款提供。
+`public/favicon-dice.png` 由專案擁有者使用 ChatGPT Image 文生圖產生（擁有者於 2026-10-29 確認），非取自 Riot／CommunityDragon。`public/dice-128.png` 取自此原圖打包為 Windows 圖示時產生的 128 × 128 PNG，用於網站與 App 介面。兩者皆隨本專案以 MIT 條款提供。
 
 ## GitHub、Discord 與平台圖示
 

@@ -21,7 +21,7 @@ const ChampionDrawPanel = lazy(() => import('./components/ChampionDrawPanel.jsx'
 
 function AppHeader({ tool, changeTool, open, prefs }) {
   return <header className="app-header">
-    <div className="brand"><img src="/favicon-dice.png" alt="" /><span>英雄聯盟抽籤</span></div>
+    <div className="brand"><img src="/dice-128.png" alt="" /><span>英雄聯盟抽籤</span></div>
     <nav className="tool-tabs" role="tablist" aria-label="工具模式" onKeyDown={navigateTabs}>
       {[['roles', '抽分路'], ['champions', '抽英雄']].map(([id, label]) =>
         <button key={id} id={'tab-' + id} type="button" role="tab" aria-selected={tool === id}

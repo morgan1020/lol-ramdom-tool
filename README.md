@@ -1,4 +1,4 @@
-<img src="public/favicon-dice.png" width="64" alt="骰子圖示" />
+<img src="public/dice-128.png" width="64" alt="骰子圖示" />
 
 # 英雄聯盟抽籤工具
 
