@@ -5,7 +5,7 @@ function shortcutTarget(action) {
   if (action === 'roster') {
     return document.querySelector('#player-name:enabled') ??
       document.querySelector('.remove-player:enabled') ??
-      document.querySelector('.workspace-summary .text-button:enabled, .workspace-summary [aria-label="讀取 LoL 隊伍"]:enabled');
+      document.querySelector('.solo-draw-workspace .workspace-summary .text-button:enabled, .workspace-summary [aria-label="讀取 LoL 隊伍"]:enabled');
   }
   if (action === 'preferences') return document.querySelector('.sync-role-picker [role="combobox"]:enabled');
   if (action === 'copy') return document.querySelector('.copy-results:enabled');

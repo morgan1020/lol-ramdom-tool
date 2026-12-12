@@ -24,16 +24,19 @@ export function useRoomDraw({ view, sync, lobby, discord, history, application, 
     try {
       const team = await lobby.read();
       if (team.own.name !== view.self.name) throw new Error('目前登入的帳號與主持人不同，請重新建立房間。');
-      if (!matchesRoom(team, room)) {
+      const same = matchesRoom(team, room);
+      if (!same || !draw) {
         // A draw or a plain refresh can discover a new team, but cannot accept
         // it. Even the confirmation must still match the list on screen.
-        if (room.lobbySynced && (draw || !changed || lobby.team.key !== team.key)) return;
+        if (!same && room.lobbySynced && (draw || !changed || lobby.team.key !== team.key)) return;
+        // Only an explicit refresh renews discovery for an unchanged roster.
+        // Ordinary draws and automatic lobby polling leave the index alone.
         if (await sync.command({ type: 'sync-lobby', names: team.names })) {
-          setNotice('大廳名單已更新，請確認隊員再抽籤。');
+          setNotice(!same ? '大廳名單已更新，請確認隊員再抽籤。' : team.names.length > 1
+            ? '名單未變，朋友可以重新搜尋目前隊伍。' : '大廳名單已是最新。');
         }
         return;
       }
-      if (!draw) { setNotice('大廳名單已是最新。'); return; }
       const state = await sync.command({ type: 'draw', revision: room.revision, consentContext: sync.consentContext });
       if (!state) return;
       const result = state.room?.result;

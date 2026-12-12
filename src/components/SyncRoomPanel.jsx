@@ -118,7 +118,8 @@ export function SyncRoomPanel(props) {
       onClick={() => setConfirm({ type: 'trust', player: hostPlayer })}>
       <UiIcon name="shield" />記住主持人
     </button>}
-    {host && <IconButton label="讀取 LoL 隊伍" icon="refresh" disabled={busy || !connected} onClick={() => refresh(false)} />}
+    {host && <IconButton label="讀取 LoL 隊伍" icon="refresh" disabled={busy || !connected || Boolean(changed)}
+      onClick={() => refresh(false)} />}
   </>;
   const controls = <>
     <ToggleSwitch label="自動套用我的分路" caption="自動套用我的分路"

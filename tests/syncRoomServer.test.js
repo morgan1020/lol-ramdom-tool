@@ -99,6 +99,22 @@ test('自架隊伍索引會拒絕過時比對、到期後仍可使用邀請', as
   t.diagnostic(JSON.stringify({ lookups: 4, puts: 2, deletes: 1, persistentStorage: 0 }));
 });
 
+test('主持人手動更新同一份名單可以恢復過期的找房索引，不更動結果及回報', async t => {
+  let time = Date.now();
+  const { url } = await setup(t, { now: () => time, indexTtlMs: 1000 });
+  const host = client(t);
+  const names = ['主持人#TW1', '朋友#TW2'];
+  await host.connect({ url, action: 'create', name: names[0] });
+  const roster = await host.command({ type: 'sync-lobby', names });
+  const drawn = await host.command({ type: 'draw', revision: roster.revision });
+  const previous = await host.command({ type: 'report-apply', status: 'manual', resultId: drawn.result.id });
+  time += 1001;
+  assert.deepEqual(await discoverSyncRoom(url, names), { status: 'missing' });
+  const after = await host.command({ type: 'sync-lobby', names: [...names].reverse() });
+  assert.deepEqual(after, previous);
+  assert.equal((await discoverSyncRoom(url, names)).roomId, drawn.roomId);
+});
+
 test('本機建立 ACK 遺失後重試同一席位，憑證綁定原操作與身分', async t => {
   const server = await setup(t, { maxRooms: 1 });
   const { observed, WebSocketImpl } = dropFirstHandshakeAck();

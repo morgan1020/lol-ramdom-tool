@@ -142,6 +142,10 @@ test('Cloudflare 同隊索引在主持人斷線、重連和到期時維持正確
   await guest.connect({ url, action: 'join', name: names[1], roomId: match.roomId });
   assert.deepEqual(Object.keys(guest.getState().room).sort(), ['pendingApproval', 'revision', 'roomId']);
   assert.equal(guest.getState().room.pendingApproval, true);
+  await waitFor(() => host.getState().room.pendingMembers?.length === 1);
+  const before = host.getState().room;
+  assert.deepEqual(await host.command({ type: 'sync-lobby', names }), before);
+  assert.deepEqual(await discoverSyncRoom(url, names), match);
   await host.command({ type: 'close' });
 });
 
