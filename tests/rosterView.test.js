@@ -1,39 +1,40 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildRoster, rosterKey, prepareRoster, matchesPreparedRoster } from '../src/domain/rosterView.js';
+import { changePreference, checkLobby, describeLobby, keepPreferences, rosterKey } from '../src/domain/rosterView.js';
 
-const lobby = { players: [{ name: 'A#TW', firstPosition: 'TOP' }, { name: 'B#TW', firstPosition: 'FILL' }] };
-const input = { source: 'client', lobby, manualPlayers: ['手動玩家'], preferredRoles: { 'A#TW': '中路', 舊隊友: '輔助' } };
+const players = Array.from({ length: 6 }, (_, i) => ({ id: 'p' + i, name: '同名#' + i, firstPosition: 'TOP' }));
+const lobby = (team = players.slice(0, 2), localPlayerId = 'p0') => ({ players: team, localPlayerId });
 
-test('preparation validates names and duplicate preferences without drawing or changing the input', () => {
-  assert.throws(() => prepareRoster({ ...input, source: 'manual', manualPlayers: [], drawMode: 'random' }), /加入玩家/);
-  assert.throws(() => prepareRoster({ ...input, drawMode: 'custom', preferredRoles: { 'A#TW': '上路', 'B#TW': '上路' } }), /重複/);
-  const manual = ['玩家#1', '玩家#2'];
-  const prepared = prepareRoster({ ...input, source: 'manual', manualPlayers: manual, drawMode: 'random' });
-  assert.deepEqual(prepared.names, manual);
-  assert.notEqual(prepared.names, manual);
-  assert.deepEqual(prepared.preferences, {});
-  assert.equal(prepared.localPlayerId, null);
+test('大廳允許 1 至 5 人，需有完整 Riot ID、唯一帳號與本機玩家', () => {
+  for (let n = 1; n <= 5; n++) {
+    const team = players.slice(0, n);
+    const view = describeLobby(lobby(team));
+    assert.equal(view.names.length, n);
+    assert.deepEqual(view.own, players[0]);
+    assert.deepEqual(view.names, team.map(player => player.name));
+  }
+  for (const team of [[], players, [players[0], players[0]], [players[1]], [players[0], { ...players[1], id: 'p0' }],
+    [{ id: 'p0', name: '不完整' }], [{ id: 'p0', name: '缺#' }]]) {
+    assert.throws(() => describeLobby(lobby(team)));
+  }
 });
 
-test('prepared rosters reject member, account, source and preference changes but accept reordering', () => {
-  const options = { ...input, lobby: { ...lobby, localPlayerId: 'local-1' }, drawMode: 'client' };
-  const prepared = prepareRoster(options);
-  assert.equal(matchesPreparedRoster(prepared, prepareRoster({ ...options, lobby: { ...options.lobby, players: [...lobby.players].reverse() } })), true);
-  assert.equal(matchesPreparedRoster(prepared, { ...prepared, names: ['A#OTHER', 'B#TW'] }), false);
-  assert.equal(matchesPreparedRoster(prepared, { ...prepared, localPlayerId: 'local-2' }), false);
-  assert.equal(matchesPreparedRoster(prepared, { ...prepared, source: 'manual' }), false);
-  assert.equal(matchesPreparedRoster(prepared, { ...prepared, preferences: { 'A#TW': '中路' } }), false);
-});
-
-test('client drawing uses the current full account identifiers and explicitly selected rule', () => {
-  assert.deepEqual(buildRoster({ ...input, drawMode: 'random' }), { names: ['A#TW', 'B#TW'], preferences: {} });
-  assert.deepEqual(buildRoster({ ...input, drawMode: 'client' }).preferences, { 'A#TW': '上路' });
-  assert.deepEqual(buildRoster({ ...input, drawMode: 'custom' }).preferences, { 'A#TW': '中路' });
-});
-
-test('manual and client sources keep separate rosters, including matching display names', () => {
-  assert.deepEqual(buildRoster({ ...input, source: 'manual', drawMode: 'random' }), { names: ['手動玩家'], preferences: {} });
+test('隊伍比對忽略順序與 LoL 偏好，帳號、成員或標籤異動要求重新確認', () => {
+  const original = describeLobby(lobby());
   assert.equal(rosterKey(['A#1', 'B#2']), rosterKey(['B#2', 'A#1']));
   assert.notEqual(rosterKey(['A#1']), rosterKey(['A#2']));
+  assert.doesNotThrow(() => checkLobby(original, describeLobby(lobby([players[1], { ...players[0], firstPosition: 'JUNGLE' }]))));
+  for (const changed of [lobby(undefined, 'p1'), lobby([players[0]]), lobby([players[0], players[2]]),
+    lobby([players[0], { ...players[1], id: 'other' }]), lobby([players[0], { ...players[1], name: '同名#OTHER' }])]) {
+    assert.throws(() => checkLobby(original, describeLobby(changed)), /變更/);
+  }
+});
+
+test('只留下完整名單中的指定主位，手動與大廳各自保存，原值不變', () => {
+  const before = { '同名#0': '中路', '同名#1': '打野' };
+  const kept = keepPreferences(before, ['同名#1']);
+  assert.deepEqual(kept, { '同名#1': '打野' });
+  assert.deepEqual(changePreference(kept, '同名#1', ''), {});
+  assert.deepEqual(changePreference(kept, 'toString', '輔助'), { '同名#1': '打野', toString: '輔助' });
+  assert.equal(before['同名#0'], '中路');
 });

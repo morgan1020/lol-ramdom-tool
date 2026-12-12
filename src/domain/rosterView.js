@@ -1,28 +1,34 @@
-import { createClientRoster } from './clientRoster.js';
-import { validatePlayers, validatePreferredRoles } from './draw.js';
+import { validatePlayers } from './draw.js';
 
 export function rosterKey(names) {
   return JSON.stringify([...names].sort());
 }
 
-export function buildRoster({ source, lobby, manualPlayers, drawMode, preferredRoles }) {
-  const names = source === 'client' ? createClientRoster(lobby, false).names : [...manualPlayers];
-  if (drawMode === 'client' && source === 'client') return createClientRoster(lobby, true);
-  const preferences = drawMode === 'custom'
-    ? Object.fromEntries(names.filter((name) => preferredRoles[name]).map((name) => [name, preferredRoles[name]]))
-    : {};
-  return { names, preferences };
+// Display names alone cannot distinguish an account switch or a Riot ID change.
+export function describeLobby(lobby) {
+  const players = lobby?.players;
+  const names = validatePlayers(players?.map(player => player?.name));
+  const own = players.find(player => player.id === lobby.localPlayerId);
+  if (!own || names.length !== players.length || new Set(players.map(player => player.id)).size !== players.length ||
+    players.some(({ id, name }) => !id || !/^[^#]+#[^#]+$/u.test(name) || name.trim() !== name)) {
+    throw new Error('無法確認登入帳號或完整 Riot ID，請重新讀取隊伍。');
+  }
+  const identity = players.map(({ id, name }) => JSON.stringify([id, name])).sort();
+  const key = JSON.stringify([own.id, identity]);
+  return { key, names, players, own, fetchedAt: lobby.fetchedAt };
 }
 
-export function prepareRoster(options) {
-  const roster = buildRoster(options);
-  validatePlayers(roster.names);
-  validatePreferredRoles(roster.names, roster.preferences);
-  return { ...roster, source: options.source, localPlayerId: options.source === 'client' ? options.lobby.localPlayerId : null };
+export function keepPreferences(preferences, names) {
+  const members = new Set(names);
+  return Object.fromEntries(Object.entries(preferences).filter(([name]) => members.has(name)));
 }
 
-export function matchesPreparedRoster(prepared, current) {
-  return prepared?.source === current.source && prepared.localPlayerId === current.localPlayerId
-    && rosterKey(prepared.names) === rosterKey(current.names)
-    && current.names.every((name) => (prepared.preferences[name] || '') === (current.preferences[name] || ''));
+export function changePreference(preferences, name, role) {
+  const next = { ...preferences, [name]: role };
+  if (!role) delete next[name];
+  return next;
+}
+
+export function checkLobby(previous, latest) {
+  if (!previous || previous.key !== latest?.key) throw new Error('LoL 隊伍或帳號已變更，請確認新名單再抽籤。');
 }
