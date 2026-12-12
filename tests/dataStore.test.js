@@ -57,6 +57,23 @@ test('migration encrypts before writing, verifies data, and returns metadata wit
   assert.doesNotMatch(disk, /synthetic_secret|https:\/\/discord|"webhookUrl"/);
 });
 
+test('舊版大廳偏好可讀取，下一次儲存保留 v1 格式且不沿用舊抽籤模式', async t => {
+  const { directory, crypto, store } = await fixture(t);
+  await store.initialize(legacy);
+  const old = JSON.parse(await fs.readFile(store.file, 'utf8'));
+  old.preferences.drawMode = 'client';
+  await fs.writeFile(store.file, JSON.stringify(old));
+  const current = new DesktopDataStore({ directory, encryption: crypto });
+  const { data } = await current.initialize();
+  assert.deepEqual(data.preferences, { theme: 'dark', autoApplyRoles: true, drawMode: 'random' });
+  assert.equal(data.stats['玩家#TW'].上路, 2);
+  assert.equal(JSON.parse(await fs.readFile(store.file, 'utf8')).preferences.drawMode, 'client');
+  assert.throws(() => current.savePreferences({ drawMode: 'client' }), /偏好設定/);
+  await current.savePreferences({ theme: 'light' });
+  assert.equal(JSON.parse(await fs.readFile(store.file, 'utf8')).preferences.drawMode, 'random');
+  assert.equal(JSON.parse(await fs.readFile(store.file + '.bak', 'utf8')).preferences.drawMode, 'client');
+});
+
 test('restart preserves native changes and never re-imports stale legacy stats after clearing', async (t) => {
   const { directory, crypto, store } = await fixture(t);
   await store.initialize(legacy);

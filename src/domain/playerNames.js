@@ -12,10 +12,21 @@ export function createPlayerLabels(names) {
     counts.set(display, (counts.get(display) || 0) + 1);
   }
   const seen = new Map();
+  const reserved = new Set(counts.keys());
   return Object.fromEntries(names.map((name) => {
     const display = displayPlayerName(name);
-    const number = (seen.get(display) || 0) + 1;
+    if (counts.get(display) === 1) return [name, display];
+    let number = (seen.get(display) || 0) + 1;
+    while (reserved.has(`${display} · ${number}`)) number += 1;
     seen.set(display, number);
-    return [name, counts.get(display) > 1 ? `${display} · ${number}` : display];
+    return [name, `${display} · ${number}`];
   }));
+}
+
+// Explain a same-name substitution without displaying account tags.
+export function rosterReviewNames(previous, next) {
+  const outgoing = new Set(previous.filter(id => !next.includes(id)).map(displayPlayerName));
+  const labels = createPlayerLabels(next);
+  return next.map(id => !previous.includes(id) && outgoing.has(displayPlayerName(id))
+    ? labels[id] + '（同名換人）' : labels[id]).join('、');
 }

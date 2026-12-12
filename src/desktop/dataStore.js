@@ -11,8 +11,15 @@ const keys = ['lolDrawStats', 'lolDiscordSync', 'lolTheme', 'lol-theme', 'lolAut
 const emptyDiscord = () => ({ ...DEFAULT_DISCORD_SYNC, destinations: [] });
 
 function checkPreferences(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some((key) => !['theme', 'autoApplyRoles', 'drawMode'].includes(key)) || ![null, 'light', 'dark'].includes(value.theme) || typeof value.autoApplyRoles !== 'boolean' || !['random', 'client', 'custom'].includes(value.drawMode)) throw new DataError('App 偏好設定格式錯誤');
-  return { theme: value.theme, autoApplyRoles: value.autoApplyRoles, drawMode: value.drawMode };
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+    Object.keys(value).some(key => !['theme', 'autoApplyRoles', 'drawMode'].includes(key)) ||
+    ![null, 'light', 'dark'].includes(value.theme) || typeof value.autoApplyRoles !== 'boolean' ||
+    !['random', 'client', 'custom'].includes(value.drawMode)) {
+    throw new DataError('App 偏好設定格式錯誤');
+  }
+  // The stable v1 file format requires this key. The UI now derives the mode
+  // entirely from this roster's explicitly selected roles.
+  return { theme: value.theme, autoApplyRoles: value.autoApplyRoles, drawMode: 'random' };
 }
 
 function legacyHash(legacy) {
@@ -157,7 +164,9 @@ export class DesktopDataStore {
   }
 
   savePreferences(patch) {
-    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new DataError('App 偏好設定格式錯誤');
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch) || Object.hasOwn(patch, 'drawMode')) {
+      throw new DataError('App 偏好設定格式錯誤');
+    }
     return this.update((state) => ({ ...state, preferences: checkPreferences({ ...state.preferences, ...patch }) }));
   }
 
