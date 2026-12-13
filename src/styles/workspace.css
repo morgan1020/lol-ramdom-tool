@@ -206,7 +206,11 @@ button.sync-room-code:hover { text-decoration: underline; text-underline-offset:
   color: light-dark(#314881, #c6d6ff);
   background: light-dark(#e1e9ff, #303b56);
 }
-.is-secondary .role-glyph { width: 22px; height: 22px; }
+.is-secondary .role-glyph {
+  width: clamp(36px, 4.5vw, 46px);
+  height: auto;
+  aspect-ratio: 1;
+}
 .player-status { color: var(--secondary); font-size: 14px; }
 .receipt.applied { color: var(--accent); }
 .player-status .receipt.failed { color: var(--danger); }

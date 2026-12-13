@@ -92,8 +92,8 @@
   .table-role:not(.is-secondary), .undrawn { flex-direction: row; gap: 6px; font-size: 16px; flex-wrap: nowrap; }
   .undrawn { font-size: 14px; }
   .table-role.is-secondary { font-size: 14px; gap: 4px; }
-  .is-secondary .secondary-label { padding: 2px 4px; font-size: 12px; }
-  .is-secondary .role-glyph { width: 18px; height: 18px; }
+  .is-secondary .secondary-label { order: 1; padding: 2px 4px; font-size: 12px; }
+  .is-secondary .role-glyph { width: var(--emblem); }
   .assignment-marker { position: static; }
   .sync-role-picker { grid-row: 1 / 3; grid-column: 3; justify-self: end; }
   .sync-role-picker .app-select-trigger { font-size: 14px; padding-inline: 8px; }
@@ -168,9 +168,9 @@
   .first-draw { padding-inline: 14px; }
   .roster-player-card { grid-template-columns: minmax(0, 1fr) 80px 78px; padding-inline: 8px; }
   .roster-player-card .undrawn .role-emblem { display: none; }
-  .table-role.is-secondary { gap: 3px; }
-  .is-secondary .secondary-label { padding-inline: 2px; }
-  .is-secondary .role-glyph { width: 16px; height: 16px; }
+  .table-role.is-secondary { gap: 2px; }
+  .is-secondary .secondary-label { padding-inline: 1px; }
+  .roster-player-card:has(.sync-role-picker):has(.is-secondary) { grid-template-columns: minmax(0, 1fr) 84px 78px; }
   .sync-role-picker .app-select-trigger { padding-inline: 3px; gap: 2px; }
   .roster-player-card .assignment-marker { display: none; }
   .champion-position-picker button { font-size: 13px; }
