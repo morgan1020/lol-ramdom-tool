@@ -18,7 +18,7 @@ function defaultServiceUrl() {
 }
 
 // Keep network sessions in the main process. The renderer only receives public room state.
-export function registerSyncRoomIpc({ ipcMain, isSender, getWindow, directory, encryption, getLobby,
+export function registerSyncRoomIpc({ ipcMain, isSender, getWindow, directory, encryption, getLobby, diagnose = () => {},
   discover = discoverSyncRoom, createClient = (options) => new SyncRoomClient(options) }) {
   const configuredUrl = defaultServiceUrl();
   let session;
@@ -106,7 +106,18 @@ export function registerSyncRoomIpc({ ipcMain, isSender, getWindow, directory, e
     };
   }
 
+  let lastResult;
+  let connection = 'disconnected';
   const publish = state => {
+    if (connection !== state.connection) {
+      connection = state.connection;
+      diagnose('connection', connection);
+    }
+    const result = state.room?.result;
+    if (result && !result.archived && result.id !== lastResult) {
+      diagnose('result', 'received', { size: result.results?.length });
+      lastResult = result.id;
+    }
     if (session && state.connection === 'disconnected' && !state.room) {
       trust.pause(session);
       session = null;
@@ -121,10 +132,19 @@ export function registerSyncRoomIpc({ ipcMain, isSender, getWindow, directory, e
     onRemoved: () => trust.pause(session, true) });
   const register = (channel, operation) => ipcMain.handle(channel, async (event, payload) => {
     if (!isSender(event)) return { ok: false, message: '不允許的房間操作來源' };
+    const eventName = channel === 'sync-room:connect' ? 'connect' : channel === 'sync-room:disconnect' ? 'disconnect'
+      : channel === 'sync-room:command' && ['draw', 'report-apply'].includes(payload?.type) ? payload.type : null;
+    const started = performance.now();
+    const record = outcome => {
+      if (eventName) diagnose(eventName, outcome, { elapsed: performance.now() - started,
+        size: client.getState().room?.result?.results?.length });
+    };
     try {
       await operation(payload);
+      record(eventName === 'report-apply' && applyStatuses.includes(payload.status) ? payload.status : 'ok');
       return { ok: true, state: publicState(client.getState()) };
     } catch (error) {
+      record('error');
       if (error instanceof StaleConsentError || error instanceof RoomTrustError) return { ok: false, message: error.message };
       // Native network exceptions may contain the endpoint or session details.
       return { ok: false, message: client.getState().error || '房間操作失敗，請確認連線與房間狀態' };

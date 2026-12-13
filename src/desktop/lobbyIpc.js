@@ -22,8 +22,8 @@ export function createLobbySource(access, fixture) {
       read: () => read(),
       poll: () => read(),
       reset() {},
-      apply: (results, { expectedName, roomResultId, expectedPlayerId }) =>
-        (fixture?.apply ?? unavailable)(results, expectedName, roomResultId, expectedPlayerId)
+      apply: (results, options) =>
+        (fixture?.apply ?? unavailable)(results, options.expectedName, options.roomResultId, options.expectedPlayerId, options)
     };
   }
   const probe = createLobbyProbe();
@@ -53,14 +53,15 @@ function hasActiveRoom(room) {
   return state.connection !== 'disconnected' || Boolean(state.room && !state.room.closed);
 }
 
-async function readSafely(operation, signal) {
+async function readSafely(operation, signal, trace) {
   try { return await operation(signal); }
   catch (error) {
+    if (error instanceof ClientError) trace.status = error.status;
     return failure(error instanceof ClientError ? error.message : '讀取客戶端失敗，請稍候再試');
   }
 }
 
-export function registerLobbyIpc({ ipcMain, isSender, getWindow, getRoom, source }) {
+export function registerLobbyIpc({ ipcMain, isSender, getWindow, getRoom, source, diagnose = () => {} }) {
   let watching = false;
   let timer;
   let background;
@@ -85,7 +86,9 @@ export function registerLobbyIpc({ ipcMain, isSender, getWindow, getRoom, source
     if (!window || window.isDestroyed()) return setFollow(false);
     const controller = new AbortController();
     background = controller;
-    const reply = await readSafely(source.poll, controller.signal);
+    const started = performance.now();
+    const trace = {};
+    const reply = await readSafely(source.poll, controller.signal, trace);
     if (controller.signal.aborted) return;
     background = null;
     if (window !== getWindow() || window.isDestroyed()) return setFollow(false);
@@ -93,6 +96,7 @@ export function registerLobbyIpc({ ipcMain, isSender, getWindow, getRoom, source
     if (reply) {
       const key = stateKey(reply);
       if (key !== previous) {
+        diagnose('follow', reply.ok ? 'ok' : 'failed', { ...trace, size: reply.lobby?.players.length, elapsed: performance.now() - started });
         previous = key;
         window.webContents.send('lol:lobby-changed', reply);
       }
@@ -119,9 +123,12 @@ export function registerLobbyIpc({ ipcMain, isSender, getWindow, getRoom, source
     if (foreground) return foreground.promise;
     pause();
     const controller = new AbortController();
-    const promise = readSafely(source.read, controller.signal).then(reply => {
+    const started = performance.now();
+    const trace = {};
+    const promise = readSafely(source.read, controller.signal, trace).then(reply => {
       if (controller.signal.aborted) return failure('已停止讀取隊伍');
       foreground = null;
+      diagnose('lobby', reply.ok ? 'ok' : 'failed', { ...trace, size: reply.lobby?.players.length, elapsed: performance.now() - started });
       // A failed refresh can temporarily replace the renderer's last good
       // snapshot. Let the identical team through once more on recovery.
       if (watching && previous !== stateKey(reply)) previous = undefined;
@@ -133,6 +140,16 @@ export function registerLobbyIpc({ ipcMain, isSender, getWindow, getRoom, source
   }
 
   async function applyRoles(results, expectedName, roomResultId, localPlayerId) {
+    const started = performance.now();
+    const trace = { stage: 'authorization' };
+    const reply = await applyAuthorized(results, expectedName, roomResultId, localPlayerId, trace);
+    const outcome = reply.ok ? (reply.applied?.unchanged ? 'unchanged' : 'applied')
+      : trace.stage === 'authorization' ? 'blocked' : 'failed';
+    diagnose('apply', outcome, { ...trace, elapsed: performance.now() - started });
+    return reply;
+  }
+
+  async function applyAuthorized(results, expectedName, roomResultId, localPlayerId, trace) {
     if (applying) return failure('正在套用分路，請稍候再試');
     if (typeof expectedName !== 'string' || !expectedName.trim()) return failure('無法確認登入帳號，未更改客戶端');
     const room = getRoom();
@@ -157,8 +174,13 @@ export function registerLobbyIpc({ ipcMain, isSender, getWindow, getRoom, source
     try {
       if (foreground) await foreground.promise;
       if (!isCurrent()) return failure('抽籤結果或登入帳號已變更，未更改客戶端');
-      return await source.apply(result?.results ?? results, { expectedName, expectedPlayerId, roomResultId, isCurrent });
+      const rows = result?.results ?? results;
+      trace.size = Array.isArray(rows) ? rows.length : undefined;
+      trace.stage = 'validate';
+      return await source.apply(rows, { expectedName, expectedPlayerId, roomResultId, isCurrent,
+        onStage: stage => { trace.stage = stage; } });
     } catch (error) {
+      trace.status = error?.status;
       return failure(error instanceof ClientError ? error.message : '套用分路失敗，請查看客戶端，不會自動重送');
     } finally {
       // Consume this round in the main process even if the renderer never

@@ -6,6 +6,8 @@ import { discoverSyncRoom } from '../../src/desktop/syncRoomClient.js';
 import { until } from './session.js';
 
 export async function verify(panel, current, output) {
+  const lcu = { attempts: 0, puts: 0, verified: 0, unchanged: 0, rejected: 0, mismatch: 0, manual: 0 };
+  const roles = { 上路: 'TOP', 打野: 'JUNGLE', 中路: 'MIDDLE', 下路: 'BOTTOM', 輔助: 'UTILITY' };
   const startedAt = new Date().toISOString();
   const cloud = Boolean(current().endpoint);
   async function verifyClosed(sandbox) {
@@ -45,7 +47,7 @@ export async function verify(panel, current, output) {
     return current().snapshot();
   };
   const rounds = [];
-  async function draw(size, apps) {
+  async function draw(size, apps, staleSeat = -1) {
     const before = await current().snapshot();
     const { seats } = current();
     // Same-machine renderer clocks. Measure the actual button click and IPC
@@ -72,7 +74,7 @@ export async function verify(panel, current, output) {
       assert.notEqual(row.secondary, row.main);
     }
     for (const [id, client] of current().apps) {
-      const status = state.rows[id].auto ? state.rows[id].fail ? 'failed' : 'applied' : 'manual';
+      const status = !state.rows[id].auto ? 'manual' : state.rows[id].fail || id === staleSeat ? 'failed' : 'applied';
       assert.equal(state.rows[id].status, status);
       await until(async () => {
         const remote = (await client.state()).room;
@@ -84,15 +86,41 @@ export async function verify(panel, current, output) {
       const metrics = await client.metrics();
       assert.deepEqual(metrics.errors, []);
       assert.equal(metrics.sends.length + metrics.blockedRequests, 0);
-      const writes = metrics.writes.filter(w => w.resultId === room.result.id);
-      assert.equal(writes.length, Number(state.rows[id].auto));
-      if (writes.length) {
+      const attempts = metrics.writes.filter(w => w.resultId === room.result.id);
+      assert.equal(attempts.length, Number(state.rows[id].auto));
+      if (attempts.length) {
         const expected = room.result.results.find(r => r.name === seats[id]);
-        assert.equal(writes[0].name, seats[id]);
-        assert.equal(writes[0].playerId, 'fixture-' + id);
-        assert.equal(writes[0].main, expected.main);
-        assert.equal(writes[0].secondary, expected.secondary || '');
-      }
+        const [attempt] = attempts;
+        assert.equal(attempt.name, seats[id]);
+        assert.equal(attempt.playerId, 'fixture-' + id);
+        const log = metrics.diagnostics.findLast(row => row.event === 'apply');
+        assert.equal(log.players, size);
+        assert.equal(log.outcome, attempt.unchanged ? 'unchanged' : status);
+        lcu.attempts++;
+        if (attempt.unchanged) {
+          assert.equal(attempt.puts.length, 0);
+          lcu.unchanged++;
+        } else {
+          assert.deepEqual(attempt.puts, [{ firstPreference: roles[expected.main],
+            ...(size < 5 ? { secondPreference: roles[expected.secondary] } : {}) }]);
+          lcu.puts++;
+        }
+        if (id === staleSeat) {
+          assert.equal(log.stage, 'verify');
+          assert.ok(attempt.readBack);
+          lcu.mismatch++;
+        } else if (status === 'failed') {
+          assert.equal(log.stage, 'write');
+          assert.equal(log.http, 409);
+          lcu.rejected++;
+        } else {
+          assert.equal(log.stage, 'verified');
+          assert.ok(attempt.unchanged || attempt.readBack);
+          lcu.verified++;
+        }
+      } else lcu.manual++;
+      assert.ok(metrics.diagnostics.some(row => row.event === 'result' && row.players === size));
+      assert.ok(!JSON.stringify(metrics.diagnostics).includes('fixture-'));
       await client.run(async ({ $, wait, cards }, count, own, receipt) => {
         await wait(() => cards().length === count && $('.is-own-result')?.dataset.playerId === own &&
           $('.is-own-result .receipt.' + receipt), '玩家畫面回報不同步');
@@ -124,9 +152,15 @@ export async function verify(panel, current, output) {
   await click('fail', 1);
   await click('auto', 2);
   const guest = current().apps.get(1);
+  await guest.fixture({ ignoreWrite: true });
+  await draw(5, 3, 1);
+  await guest.fixture({ ignoreWrite: false });
   const writes = (await guest.metrics()).writes;
   assert.ok((await click('drop', 1)).archived);
-  assert.deepEqual((await guest.metrics()).writes, writes);
+  const rejoined = await guest.metrics();
+  assert.deepEqual(rejoined.writes, writes);
+  assert.ok(rejoined.diagnostics.some(row => row.event === 'connection' && row.outcome === 'reconnecting'));
+  assert.equal(rejoined.diagnostics.findLast(row => row.event === 'connection').outcome, 'connected');
   const third = await draw(5, 3);
   await click('offline');
   const blocked = await click('draw');
@@ -189,7 +223,7 @@ export async function verify(panel, current, output) {
   await verifyClosed(current());
   assert.deepEqual(errors, []);
   const report = { startedAt, completedAt: new Date().toISOString(), cloud, verifiedCloudClosures: cloud ? 2 : 0,
-    steps, rounds, reset: true, offlineBlocked: true,
+    steps, rounds, lcu, reset: true, offlineBlocked: true,
     rosterChangedDuringRead: true, reconnectWithoutReplay: true, checkedSecondary: true, liveGame: false, discord: false };
   await writeFile(path.join(output, 'result.json'), JSON.stringify(report, null, 2));
   console.log('多人沙盒通過 ' + steps.length + ' 次操作，' + rounds.length + ' 輪同步抽籤');

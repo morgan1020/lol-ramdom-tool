@@ -2,7 +2,8 @@
 // script. Both sides load the production main process, preload and renderer.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdirSync } from 'node:fs';
+import { sandboxLobby } from './room-sandbox/lcu.js';
+import { mkdirSync, readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, ipcMain, session } from 'electron';
@@ -72,24 +73,27 @@ let delivery;
 let heldRead;
 const windowReady = once(app, 'browser-window-created');
 const { configureLobbyFixture } = await import('../src/desktop/main.js');
-configureLobbyFixture({
+async function beforeRead() {
+  if (heldRead) {
+    heldRead.started = true;
+    await heldRead.promise;
+  }
+}
+const diagnosticFile = path.join(profile, 'data', 'diagnostics.jsonl');
+configureLobbyFixture(sandbox ? sandboxLobby({ names, own, fixture, attempts: writes, beforeRead }) : {
   async read() {
-    if (heldRead) {
-      heldRead.started = true;
-      await heldRead.promise;
-    }
     if (fixture.offline) return { ok: false, message: '模擬大廳離線' };
-    const players = (fixture.roster ?? [0, 1, 2, 3, fixture.changed ? 5 : 4]).map(index => ({
+    const players = [0, 1, 2, 3, fixture.changed ? 5 : 4].map(index => ({
       id: 'fixture-' + index, name: names[index], isLeader: index === 0,
       firstPosition: 'FILL', secondPosition: 'UNSELECTED'
     }));
     return { ok: true, lobby: {
-      players, localPlayerId: 'fixture-' + own, mapId: 11, queueId: sandbox ? 440 : 420, isCustom: false, fetchedAt: new Date().toISOString()
+      players, localPlayerId: 'fixture-' + own, mapId: 11, queueId: 420, isCustom: false, fetchedAt: new Date().toISOString()
     } };
   },
   apply(results, name, resultId, playerId) {
-    const { main, secondary } = results.find(row => row.name === name) ?? {};
-    writes.push({ name, playerId, resultId, main, ...(sandbox ? { secondary: secondary || '' } : {}) });
+    const { main } = results.find(row => row.name === name) ?? {};
+    writes.push({ name, playerId, resultId, main });
     if (!main || name !== names[own] || playerId !== 'fixture-' + own || fixture.failApply) {
       return { ok: false, message: '模擬客戶端無法套用分路' };
     }
@@ -165,7 +169,8 @@ async function launch() {
       }
       case 'fixture': Object.assign(fixture, args[0]); return;
       case 'visible': return win.isVisible();
-      case 'metrics': return { writes, sends, blockedRequests, errors: driver.errors, visible: win.isVisible() };
+      case 'metrics': return { writes, sends, blockedRequests,
+        diagnostics: sandbox && existsSync(diagnosticFile) ? readFileSync(diagnosticFile, 'utf8').trim().split('\n').map(JSON.parse) : [], errors: driver.errors, visible: win.isVisible() };
       case 'fail-delivery':
         assert.ok(delivery, '沒有待回覆的模擬 Discord 傳送');
         fixture.holdDiscord = false;

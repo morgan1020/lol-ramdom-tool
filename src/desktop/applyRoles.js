@@ -29,13 +29,17 @@ function matchesTeam(snapshot, lobby) {
 }
 
 export async function applyCurrentPlayerRoles(results, {
-  discover = discoverConnection, request = requestClient, expectedName, expectedPlayerId, isCurrent = () => true
+  discover = discoverConnection, request = requestClient, expectedName, expectedPlayerId, isCurrent = () => true, onStage = () => {}
 } = {}) {
+  onStage('validate');
   validateResults(results);
+  onStage('discover');
   const connection = await discover();
   const read = (endpoint) => request(connection, endpoint);
+  onStage('lobby');
   const snapshot = await readLobby({ discover: async () => connection, request });
   if (snapshot.isCustom) throw new ClientError('自訂房間不支援排隊分路偏好，未更改客戶端');
+  onStage('account');
   const current = await read('/lol-summoner/v1/current-summoner');
   const ownId = memberId(current);
   const ownName = current?.gameName && current?.tagLine ? `${current.gameName.trim()}#${current.tagLine.trim()}` : '';
@@ -44,6 +48,7 @@ export async function applyCurrentPlayerRoles(results, {
     throw new ClientError('無法確認目前登入帳號，未更改客戶端');
   }
   if (expectedName !== undefined && ownName !== expectedName) throw new ClientError('房間中的 Riot ID 與目前登入帳號不同，未更改客戶端');
+  onStage('roster');
   if (results.length !== snapshot.players.length || results.some((result) => !snapshot.players.some((player) => player.name === result.name))) {
     throw new ClientError('目前隊伍與抽籤名單不同，未更改客戶端；請重新讀取隊伍並抽籤');
   }
@@ -51,6 +56,7 @@ export async function applyCurrentPlayerRoles(results, {
   const lobby = await read('/lol-lobby/v2/lobby');
   if (!matchesTeam(snapshot, lobby)) throw new ClientError('隊伍或登入帳號已變更，未更改客戶端');
   if (lobby.gameConfig?.mapId !== 11) throw new ClientError('目前模式不支援召喚峽谷分路偏好，未更改客戶端');
+  onStage('preferences');
   const firstPreference = clientRoles[ownResult.main];
   const preferences = { firstPreference };
   if (snapshot.players.length < 5) {
@@ -62,15 +68,23 @@ export async function applyCurrentPlayerRoles(results, {
   }
   const matchesPreferences = member => member.firstPositionPreference === firstPreference &&
     (!Object.hasOwn(preferences, 'secondPreference') || member.secondPositionPreference === preferences.secondPreference);
+  onStage('phase');
   if (await read('/lol-gameflow/v1/gameflow-phase') !== 'Lobby') throw new ClientError('已離開組隊大廳，未更改客戶端');
+  onStage('consent');
   if (!isCurrent()) throw new ClientError('房間結果已更新或連線已中斷，未更改客戶端');
   const unchanged = matchesPreferences(lobby.localMember);
-  if (!unchanged) await request(connection, preferenceEndpoint, { method: 'PUT', body: preferences });
+  if (!unchanged) {
+    onStage('write');
+    await request(connection, preferenceEndpoint, { method: 'PUT', body: preferences });
+  }
+  onStage('readback');
   let verified;
   try { verified = await read('/lol-lobby/v2/lobby'); }
-  catch { throw new ClientError('套用結果無法確認，請查看客戶端；不會自動重送'); }
+  catch (error) { throw new ClientError('套用結果無法確認，請查看客戶端；不會自動重送', error?.status); }
+  onStage('verify');
   if (!matchesTeam(snapshot, verified) || !matchesPreferences(verified.localMember)) {
     throw new ClientError('客戶端分路與預期不符，請查看客戶端；不會自動重送');
   }
+  onStage('verified');
   return { name: ownName, firstPosition: firstPreference, secondPosition: verified.localMember.secondPositionPreference || 'UNSELECTED', unchanged, fetchedAt: new Date().toISOString() };
 }

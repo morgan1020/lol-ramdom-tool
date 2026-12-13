@@ -113,6 +113,7 @@ export function DataSettingsPanel({ stats, isDesktop, info, notice, onImport, sa
       <strong>AppData 專屬資料夾</strong>
       <p className="data-directory">{info?.directory}</p>
       <p>Webhook 與信任的裝置使用系統加密儲存。</p>
+      <p>diagnostics.jsonl 只在本機記錄隊伍人數、同步與換路狀態及耗時，不含玩家名稱。</p>
       {info?.encryptionAvailable === false && <p role="alert">系統加密目前無法使用，無法新增 Webhook 或記住裝置。</p>}
       <button className="text-button" type="button" disabled={busy}
         onClick={() => action(() => desktopRequest('openDataFolder'))}>開啟資料夾</button>

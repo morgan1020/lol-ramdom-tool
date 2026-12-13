@@ -5,7 +5,12 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
-export class ClientError extends Error {}
+export class ClientError extends Error {
+  constructor(message, status) {
+    super(message);
+    this.status = status;
+  }
+}
 class ConnectionError extends ClientError {}
 
 export function parseConnection(commandLine) {
@@ -63,10 +68,10 @@ export function requestClient(connection, endpoint, { method = 'GET', body, sign
       });
       response.on('error', () => reject(new ConnectionError(writable ? uncertainWrite : '讀取客戶端中斷，請重新讀取隊伍')));
       response.on('end', () => {
-        if (writable && (response.statusCode < 200 || response.statusCode >= 300)) return reject(new ClientError('客戶端拒絕套用分路，請確認模式支援排隊偏好且尚未開始排隊'));
+        if (writable && (response.statusCode < 200 || response.statusCode >= 300)) return reject(new ClientError('客戶端拒絕套用分路，請確認模式支援排隊偏好且尚未開始排隊', response.statusCode));
         if (writable && !body.trim()) return resolve(null);
-        if (!writable && response.statusCode === 404) return reject(new ClientError('目前沒有可讀取的組隊大廳，請先建立隊伍'));
-        if (!writable && response.statusCode !== 200) return reject(new ConnectionError('客戶端拒絕查詢，請重新讀取隊伍'));
+        if (!writable && response.statusCode === 404) return reject(new ClientError('目前沒有可讀取的組隊大廳，請先建立隊伍', response.statusCode));
+        if (!writable && response.statusCode !== 200) return reject(new ConnectionError('客戶端拒絕查詢，請重新讀取隊伍', response.statusCode));
         try { resolve(JSON.parse(body)); }
         catch { reject(new ClientError(writable ? uncertainWrite : '客戶端回傳格式異常，請重新讀取隊伍')); }
       });
