@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>多人測試沙盒</title>
+  <link rel="stylesheet" href="./panel.css">
+  <script src="./panel.js" type="module"></script>
+</head>
+<body>
+  <header>
+    <img src="../../public/dice-128.png" alt="" width="30" height="30">
+    <h1>多人測試沙盒</h1>
+    <span class="local">僅限本機</span>
+    <span>模擬 LoL 大廳 · 不傳送 Discord</span>
+    <button data-action="reset" disabled>重設沙盒</button>
+  </header>
+  <main>
+    <section class="title">
+      <div>
+        <h2 id="round">正在建立測試房間…</h2>
+        <p id="summary">啟動隔離的主持人與兩位隊員</p>
+      </div>
+      <button id="confirm" data-action="confirm" hidden>確認新名單</button>
+      <button id="draw" class="primary" data-action="draw" disabled>開始抽籤</button>
+    </section>
+    <div id="notice" role="status" hidden></div>
+    <table aria-label="模擬玩家與結果">
+      <thead><tr><th>大廳玩家</th><th>同步 App</th><th>下輪換路</th><th>主位 / 副位</th><th>本輪回報</th><th>模擬操作</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <section class="tools">
+      <button data-action="offline" disabled>大廳離線</button>
+      <button data-action="race" disabled>抽籤時減員</button>
+      <p id="hint">點玩家名稱可查看或隱藏該玩家的 App。關閉控制台會一起結束所有模擬。</p>
+    </section>
+    <section class="log">
+      <h3>操作紀錄</h3>
+      <ol aria-live="polite"></ol>
+    </section>
+  </main>
+</body>
+</html>

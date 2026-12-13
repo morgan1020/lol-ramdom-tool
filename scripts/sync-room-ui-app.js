@@ -8,14 +8,16 @@ import { fileURLToPath } from 'node:url';
 import { app, ipcMain, session } from 'electron';
 import { uiDriver } from './ui-smoke-driver.js';
 import { validateSyncRoomUrl } from '../src/desktop/syncRoomClient.js';
+import { seats } from './room-sandbox/seats.js';
 
 const { ROOM_SMOKE_ROLE: role, ROOM_SMOKE_RUN: run, LOL_ROOM_SERVICE_URL: endpoint } = process.env;
 const service = new URL(validateSyncRoomUrl(endpoint));
-assert.ok(process.send && ['host', 'guest'].includes(role) && /^\d+-\d+$/.test(run) &&
+const sandbox = /^seat[0-4]$/.test(role);
+assert.ok(process.send && (sandbox || ['host', 'guest'].includes(role)) && /^\d+-\d+$/.test(run) &&
   service.protocol === 'ws:' && service.hostname === '127.0.0.1' && service.port &&
   ['/sync', '/rooms'].includes(service.pathname), '請透過 room:ui-smoke 啟動本機測試視窗');
 const root = fileURLToPath(new URL('../', import.meta.url));
-const output = path.join(root, 'release', service.pathname === '/rooms' ? 'sync-room-cloud-ui-smoke' : 'sync-room-ui-smoke');
+const output = path.join(root, 'release', sandbox ? 'room-sandbox' : service.pathname === '/rooms' ? 'sync-room-cloud-ui-smoke' : 'sync-room-ui-smoke');
 const profile = path.join(output, run, role);
 mkdirSync(profile, { recursive: true });
 app.setPath('userData', profile);
@@ -54,28 +56,34 @@ app.once('ready', () => {
   });
 });
 
-const names = ['房主#TW1', '隊友#TW2', '小石#TW3', '小葉#TW4', '小草#TW5', '新朋友#TW6'];
-const own = role === 'host' ? 0 : 1;
+const names = sandbox ? seats : ['房主#TW1', '隊友#TW2', '小石#TW3', '小葉#TW4', '小草#TW5', '新朋友#TW6'];
+const own = sandbox ? Number(role.at(-1)) : role === 'host' ? 0 : 1;
 const fixture = { changed: false, offline: false, failApply: false, holdDiscord: false };
+if (sandbox) fixture.roster = process.env.SANDBOX_ROSTER.split(',').map(Number);
 const writes = [];
 const sends = [];
 let delivery;
+let heldRead;
 const windowReady = once(app, 'browser-window-created');
 const { configureLobbyFixture } = await import('../src/desktop/main.js');
 configureLobbyFixture({
-  read() {
+  async read() {
+    if (heldRead) {
+      heldRead.started = true;
+      await heldRead.promise;
+    }
     if (fixture.offline) return { ok: false, message: '模擬大廳離線' };
-    const players = [0, 1, 2, 3, fixture.changed ? 5 : 4].map(index => ({
+    const players = (fixture.roster ?? [0, 1, 2, 3, fixture.changed ? 5 : 4]).map(index => ({
       id: 'fixture-' + index, name: names[index], isLeader: index === 0,
       firstPosition: 'FILL', secondPosition: 'UNSELECTED'
     }));
     return { ok: true, lobby: {
-      players, localPlayerId: players[own].id, mapId: 11, queueId: 420, isCustom: false, fetchedAt: new Date().toISOString()
+      players, localPlayerId: 'fixture-' + own, mapId: 11, queueId: sandbox ? 440 : 420, isCustom: false, fetchedAt: new Date().toISOString()
     } };
   },
   apply(results, name, resultId, playerId) {
-    const main = results.find(row => row.name === name)?.main;
-    writes.push({ name, playerId, resultId, main });
+    const { main, secondary } = results.find(row => row.name === name) ?? {};
+    writes.push({ name, playerId, resultId, main, ...(sandbox ? { secondary: secondary || '' } : {}) });
     if (!main || name !== names[own] || playerId !== 'fixture-' + own || fixture.failApply) {
       return { ok: false, message: '模擬客戶端無法套用分路' };
     }
@@ -85,6 +93,12 @@ configureLobbyFixture({
 
 async function launch() {
   const [, win] = await windowReady;
+  if (sandbox) {
+    win.hide();
+    win.on('page-title-updated', event => event.preventDefault());
+    win.setTitle('沙盒 · ' + names[own]);
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  }
   const driver = uiDriver(win, output);
   ipcMain.removeHandler('data:discord-send');
   ipcMain.handle('data:discord-send', async (event, results, destinationId) => {
@@ -98,16 +112,16 @@ async function launch() {
   });
 
   async function initialize() {
-    await driver.run(async ({ $, cards, wait, check }, serviceUrl) => {
+    await driver.run(async ({ $, cards, wait, check }, serviceUrl, size) => {
       Object.defineProperty(navigator, 'clipboard', {
         configurable: true, value: { writeText: async value => { window.testClipboard = value; } }
       });
-      await wait(() => cards().length === 5 && ($('#open-sync-room:not(:disabled)') || $('.sync-room-panel')),
+      await wait(() => cards().length === size && ($('#open-sync-room:not(:disabled)') || $('.sync-room-panel')),
         '隔離 App 沒有完整大廳', 15000);
       const { state } = await window.lolDesktop.syncRoom.getState();
       check(state.defaultServiceUrl === serviceUrl, '測試同步服務位址錯誤');
       check(state.trustAvailable, '系統加密無法使用，無法測試裝置信任');
-    }, endpoint);
+    }, endpoint, fixture.roster?.length ?? 5);
   }
   const contents = win.webContents;
   if (!contents.getURL() || contents.isLoading()) await once(contents, 'did-finish-load');
@@ -115,6 +129,28 @@ async function launch() {
 
   async function handle({ action, args }) {
     switch (action) {
+      case 'draw-with-change': {
+        assert.ok(sandbox && own === 0 && !heldRead);
+        // Delay the simulated client response until the production UI is
+        // actually checking the team for this draw. Never delay real LCU IPC.
+        heldRead = Promise.withResolvers();
+        try {
+          await driver.run(async ({ $, wait, check }) => {
+            const draw = $('.sync-room-panel .primary-draw:enabled');
+            check(draw, '主持人目前無法抽籤');
+            draw.click();
+            await wait(() => $('.sync-room-panel[aria-busy=true]'), '沒有開始抽籤');
+          });
+          assert.ok(heldRead.started, '抽籤未發出大廳讀取');
+          fixture.roster = args[0];
+        } finally {
+          heldRead.resolve();
+          heldRead = null;
+        }
+        return;
+      }
+      case 'show': win.show(); win.focus(); return;
+      case 'hide': win.hide(); return;
       case 'run': return driver.run(...args);
       case 'resize': return driver.resize(...args);
       case 'capture': {
@@ -122,6 +158,7 @@ async function launch() {
         return driver.capture(args[0]);
       }
       case 'fixture': Object.assign(fixture, args[0]); return;
+      case 'visible': return win.isVisible();
       case 'metrics': return { writes, sends, blockedRequests, errors: driver.errors, visible: win.isVisible() };
       case 'fail-delivery':
         assert.ok(delivery, '沒有待回覆的模擬 Discord 傳送');

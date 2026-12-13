@@ -40,7 +40,7 @@ npm ci
 npm run dev
 ```
 
-使用 `npm run room:demo` 可以在同一台電腦開啟兩個隔離的模擬 App 試玩。開發、測試與打包方式見[開發說明](docs/guide.md#開發)與[協作規範](AGENTS.md)。
+一個人也能試玩多人同步。執行 `npm run room:sandbox`，在[多人測試沙盒](docs/guide.md#多人測試沙盒)控制 1～5 位模擬玩家、切換換路方式或測試斷線重連。想從頭手動建房、核准隊友，可執行 `npm run room:demo`。開發、測試與打包方式見[開發說明](docs/guide.md#開發)與[協作規範](AGENTS.md)。
 
 ## 授權與致謝
 

@@ -2,7 +2,7 @@
 // synthetic game fixtures and isolated, encrypted profiles under release/.
 import { app } from 'electron';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { startParticipant } from './room-participant.js';
 import { mkdirSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -45,57 +45,6 @@ async function createTestServer() {
     const url = new URL(await mf.ready);
     return { url: url.origin.replace(/^http/u, 'ws') + '/rooms', close: () => mf.dispose() };
   } catch (error) { await mf.dispose(); throw error; }
-}
-
-function startParticipant(role, url) {
-  const env = { ...process.env, LOL_ROOM_SERVICE_URL: url, ROOM_SMOKE_RUN: run, ROOM_SMOKE_ROLE: role };
-  delete env.ELECTRON_RUN_AS_NODE;
-  const child = spawn(process.execPath, [path.join(root, 'scripts', 'sync-room-ui-app.js'), '--no-lcu'], {
-    cwd: root, env, stdio: ['ignore', 'inherit', 'inherit', 'ipc'], windowsHide: true
-  });
-  const ready = Promise.withResolvers();
-  const waiting = new Map([[0, ready]]);
-  const fail = error => {
-    for (const request of waiting.values()) request.reject(error);
-    waiting.clear();
-  };
-  child.once('error', fail);
-  child.once('exit', code => fail(new Error(role + ' 測試視窗意外結束 ' + code)));
-  child.on('message', ({ id, error, value }) => {
-    const request = waiting.get(id);
-    if (error) request.reject(new Error(role + '：' + error));
-    else request.resolve(value);
-    waiting.delete(id);
-  });
-  let sequence = 0;
-  const send = (action, ...args) => {
-    const request = Promise.withResolvers();
-    const id = ++sequence;
-    waiting.set(id, request);
-    child.send({ id, action, args }, error => { if (error) fail(error); });
-    return request.promise;
-  };
-  const execute = (task, ...args) => send('run', task.toString(), ...args);
-  return {
-    ready: ready.promise, run: execute, send,
-    state: () => execute(async () => (await window.lolDesktop.syncRoom.getState()).state),
-    metrics: () => send('metrics'),
-    fixture: options => send('fixture', options),
-    async capture(name) { await send('capture', name); screenshots.push(name); },
-    stop(closeWindow = false) {
-      if (child.exitCode !== null || child.signalCode !== null || !child.pid) return;
-      return new Promise((resolve, reject) => {
-        const timeout = setTimeout(() => child.kill(), 5000);
-        child.once('exit', code => {
-          clearTimeout(timeout);
-          if (closeWindow && (child.killed || code !== 0)) reject(new Error(role + ' 未隨視窗正常關閉'));
-          else resolve();
-        });
-        if (child.connected) child.send({ action: closeWindow ? 'close-window' : 'shutdown' }, () => {});
-        else child.kill();
-      });
-    }
-  };
 }
 
 async function openEntry(client) {
@@ -579,7 +528,7 @@ app.whenReady().then(async () => {
     server = await createTestServer();
     assert.match(server.url, /^ws:\/\/127\.0\.0\.1:\d+\/(sync|rooms)$/);
     const report = await verify(server.url, role => {
-      const client = startParticipant(role, server.url);
+      const client = startParticipant(role, server.url, { root, run, screenshots });
       participants.push(client);
       return client;
     });

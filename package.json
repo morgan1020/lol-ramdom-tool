@@ -23,6 +23,7 @@
     "room:cloud:smoke": "node scripts/sync-room-cloud-smoke.mjs",
     "room:preview:pack": "npm run build && electron-builder --win --x64 --dir --publish never --config.directories.output=release/room-preview --config.appId=tw.lolrandom.desktop.preview --config.productName=LOL-Random-Tool-Preview --config.extraMetadata.name=lol-random-tool-preview --config.extraMetadata.productName=LOL-Random-Tool-Preview",
     "room:demo": "npm run build && node scripts/sync-room-demo.mjs",
+    "room:sandbox": "npm run build && electron scripts/room-sandbox/main.js",
     "room:ui-smoke": "npm run build && electron scripts/sync-room-ui-smoke.js",
     "room:test": "node --test tests/syncRoom.test.js tests/syncRoomServer.test.js tests/syncRoomClient.test.js tests/syncRoomIpc.test.js tests/syncRoomLifecycle.test.js tests/syncRoomTrust.test.js tests/roomFlow.test.js tests/roomInvitation.test.js",
     "test": "node --test",

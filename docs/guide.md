@@ -104,8 +104,25 @@ Windows App 可在「設定 → 資料與備份 → 開啟資料夾」查看實�
 | `npm run preview` | 在本機檢查已建置的網站 |
 | `npm run desktop` | 建置並啟動一般桌面 App，會使用日常 App 資料及本機遊戲整合 |
 | `npm run room:demo` | 在本機用兩個隔離 App 與模擬的五人大廳試玩。加上 `-- --check` 只驗證啟動與預填。 |
+| `npm run room:sandbox` | 開啟多人控制台，建立房間並核准模擬隊員。單機最多五個 App。 |
 
 共用畫面在 `src/App.jsx`、`src/components/` 和 `src/styles/`。`src/DesktopApp.jsx` 接上大廳、好友房間與桌面事件。流程放在 `src/hooks/`，不依賴 UI 的規則放在 `src/domain/`。Electron 主程序、preload、LCU 和系統加密在 `src/desktop/`。房間服務在 `server/`。
+
+### 多人測試沙盒
+
+在已安裝相依套件的專案目錄執行 `npm run room:sandbox`，Windows 也可雙擊 [start.cmd](../scripts/room-sandbox/start.cmd)。不需要登入 LoL、開 Discord 或準備第二台電腦。控制台只隨原始碼提供。
+
+初始為五人彈性積分模擬大廳。主持人狐小七與小麥茶使用自動換路，秋刀魚開著 App 手動換路，安妮塔與檸檬糖只在大廳。按「開始抽籤」後，從「本輪回報」查看同一輪的結果。點有底線的玩家名稱可顯示或隱藏該 App。隱藏視窗不會斷開連線。
+
+| 想測的情境 | 操作與預期結果 |
+| --- | --- |
+| 玩家改變換路方式 | 點「自動」或「手動」，下一輪才生效。按「換路失敗」後重抽，只有該玩家回報失敗。按「解除失敗」後再抽一次。 |
+| 朋友沒開 App | 按「關閉 App」，玩家仍在大廳，繼續參與抽籤。按「開啟 App」會啟動隔離程序，申請加入並由控制台操作核准。 |
+| 新隊友進來或離開 | 按「離開」或「加入」，檢查新名單後按「確認新名單」。新加入的隊員預設手動換路。移除已開 App 的玩家時會先退出同步房間。 |
+| 抽籤當下有人退出 | 保留一位未開 App 的玩家。按「抽籤時移除…」，在主持人按下抽籤並等候大廳資料時移除該玩家。原輪次不變，確認新名單後才可重抽。 |
+| 同步或遊戲斷線 | 「斷線重連」會中斷該 App 的本機 WebSocket，檢查能否以原身分恢復。「大廳離線」只讓主持人讀取模擬 LoL 失敗，試抽應被阻擋。按「恢復大廳」繼續。 |
+
+「重設沙盒」會重建房間與隔離資料。若從 App 直接關房或關閉主持人視窗，可從控制台重設。關閉控制台會結束該次的 App 與本機服務。每個 App 使用正式介面與同步協定，模擬遊戲讀寫，攔截 Discord。測試資料、截圖與驗收紀錄留在 `release/room-sandbox/`，不列入發佈。結果只代表單機流程，實際跨電腦連線另見[雙機驗收](beta-two-pc-test.md)。
 
 ### 英雄與分路資料
 
@@ -124,6 +141,7 @@ Windows App 可在「設定 → 資料與備份 → 開啟資料夾」查看實�
 | `npm run storage:smoke` | 隔離的系統加密、舊資料移轉、重啟、統計匯入匯出 |
 | `npm run room:test` | 房間規則、裝置信任、IPC、本機 WebSocket |
 | `npm run room:ui-smoke` | 雙 App 的加入、核准、換隊、重連、重啟與分路回報 |
+| `npm run room:sandbox -- --check` | 自動操作控制台，核對各 App 的分路、回報與模擬寫入次數，輸出 `release/room-sandbox/result.json` 和截圖後結束 |
 | `npm run room:cloud:test`、`npm run room:cloud:ui-smoke` | 本機 Cloudflare runtime 的服務及雙 App 操作 |
 | `npm run room:cloud:check` | Wrangler 本機乾跑，產物在 `release/cloud-worker/`，不部署 |
 
