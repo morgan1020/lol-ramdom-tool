@@ -192,8 +192,21 @@ button.sync-room-code:hover { text-decoration: underline; text-underline-offset:
 .is-own-result .undrawn .role-emblem { color: var(--accent); }
 .assignment-marker { position: absolute; bottom: 7px; left: calc(50% + 26px); }
 .assignment-marker .ui-icon { width: 15px; height: 15px; }
-.table-role.is-secondary { font-size: 14px; color: var(--secondary); font-weight: 500; flex-wrap: nowrap; }
-.is-secondary .role-glyph { width: 18px; height: 18px; }
+.table-role.is-secondary {
+  color: var(--ink);
+  font-size: 17px;
+  font-weight: 650;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+.is-secondary .secondary-label {
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 13px;
+  color: light-dark(#314881, #c6d6ff);
+  background: light-dark(#e1e9ff, #303b56);
+}
+.is-secondary .role-glyph { width: 22px; height: 22px; }
 .player-status { color: var(--secondary); font-size: 14px; }
 .receipt.applied { color: var(--accent); }
 .player-status .receipt.failed { color: var(--danger); }

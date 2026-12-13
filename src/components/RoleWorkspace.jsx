@@ -20,7 +20,7 @@ export function LaneFan() {
 function Lane({ role, secondary = false, fixed }) {
   return <span className={'table-role' + (secondary ? ' is-secondary' : '')}>
     {!secondary && <span className="role-emblem"><RoleIcon role={role} /></span>}
-    {secondary && <><span>副位</span><RoleIcon role={role} /></>}
+    {secondary && <><span className="secondary-label">副位</span><RoleIcon role={role} /></>}
     <span className="role-text">{role}</span>
     {fixed && <span className="assignment-marker" title="指定主位" role="img" aria-label="指定主位"><UiIcon name="lock" /></span>}
   </span>;

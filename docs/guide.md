@@ -127,7 +127,13 @@ Windows App 可在「設定 → 資料與備份 → 開啟資料夾」查看實�
 | `npm run room:cloud:test`、`npm run room:cloud:ui-smoke` | 本機 Cloudflare runtime 的服務及雙 App 操作 |
 | `npm run room:cloud:check` | Wrangler 本機乾跑，產物在 `release/cloud-worker/`，不部署 |
 
-`npm run desktop:smoke` 會讀取真實 LoL 大廳。加入 `-- --apply-roles` 還會寫入分路偏好並嘗試還原，須先得到明確授權。真實 Discord、對外房間端點、部署和發佈也需另外確認。隔離測試的資料與截圖放在 `release/`，不要將測試目錄或設定檔加入發佈附件。
+### 一個人驗收真實 LoL 大廳
+
+1. 登入 LoL，建立一般召喚峽谷組隊大廳，停在尚未開始排隊的畫面。只有自己也可以。
+2. 在專案目錄執行 `npm run desktop:smoke -- --require-lobby`。程式使用隔離資料，讀取名單並試抽一次，不改遊戲分路、不傳 Discord，也不另存大廳截圖。
+3. 看到「LoL 大廳唯讀驗收通過」且人數正確才算成功。未讀到大廳會失敗。這項檢查會確認本人、主位不重複、未滿五人有副位且與自己主位不同。要驗證隊伍異動，可在預覽版保持自動套用與 Discord 關閉，抽完請一位朋友加入，確認舊結果保留，按「確認新名單」再抽。
+
+單獨執行 `npm run desktop:smoke` 也會讀取真實 LoL 大廳，但允許離線提示通過。加入 `-- --apply-roles` 還會寫入分路偏好並嘗試還原，須先得到明確授權，不能與唯讀驗收合用。真實 Discord、對外房間端點、部署和發佈也需另外確認。隔離測試的資料與截圖放在 `release/`，不要將測試目錄或設定檔加入發佈附件。
 
 ### Windows 安裝與更新
 

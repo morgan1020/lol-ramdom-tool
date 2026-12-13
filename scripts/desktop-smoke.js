@@ -18,6 +18,7 @@ const deadline = setTimeout(async () => {
   app.exit(1);
 }, 90000);
 const liveApply = process.argv.includes('--apply-roles');
+const requireLobby = process.argv.includes('--require-lobby');
 let baseline;
 let writtenPreferences;
 
@@ -39,6 +40,7 @@ async function restorePreferences() {
 }
 
 try {
+  if (requireLobby && liveApply) throw new Error('--require-lobby 僅供唯讀驗收，不能搭配 --apply-roles');
   if (!BrowserWindow.getAllWindows().length) await once(app, 'browser-window-created');
   const window = BrowserWindow.getAllWindows()[0];
   if (!window) throw new Error('Desktop window missing');
@@ -72,6 +74,7 @@ try {
     if (!panel || typeof window.lolDesktop?.readLobby !== 'function') throw new Error('Desktop bridge or panel missing');
     const playerCount = panel.querySelectorAll('.player-label').length;
     const error = panel.querySelector('[role="alert"], .first-task p')?.textContent || '';
+    if (${requireLobby} && !playerCount) throw new Error('未讀到 LoL 組隊大廳，請登入並建立隊伍，停在尚未排隊的畫面再重試。' + error);
     if (!playerCount && (!error || error.startsWith('正在讀取') || ${liveApply})) throw new Error('Client read did not settle');
     let drawn = false;
     let appliedMessage = '';
@@ -98,6 +101,18 @@ try {
       }
       drawn = panel.querySelectorAll('.roster-card-grid .has-result').length === playerCount;
       if (!drawn) throw new Error(panel.querySelector('[data-notice-id="draw-error"]')?.textContent || 'Draw did not complete');
+      if (${requireLobby}) {
+        const cards = [...panel.querySelectorAll('.roster-player-card.has-result')];
+        const mains = cards.map(card => card.querySelector('.table-role:not(.is-secondary) .role-text')?.textContent);
+        if (playerCount > 5 || !mains.every(Boolean) || new Set(mains).size !== playerCount ||
+            panel.querySelectorAll('.has-result.is-own-result').length !== 1) throw new Error('無法核對本人與全隊主位');
+        for (const [index, card] of cards.entries()) {
+          const sub = card.querySelectorAll('.is-secondary .role-text');
+          if (sub.length !== (playerCount < 5 ? 1 : 0) || (sub.length && (!sub[0].textContent || sub[0].textContent === mains[index]))) {
+            throw new Error('副位數量或內容不正確');
+          }
+        }
+      }
       if (${liveApply}) {
         appliedMessage = panel.querySelector('[data-notice-id="apply-roles"]')?.textContent || '';
         const ownCard = panel.querySelector('.is-own-result');
@@ -117,6 +132,12 @@ try {
   }
   if (check.nodeExposed) throw new Error('Node unexpectedly exposed to renderer');
   if (errors.length) throw new Error(errors.join('\n'));
+  if (requireLobby) {
+    console.log('LoL 大廳唯讀驗收通過，' + check.playerCount + ' 人，已核對本人與分路結果。未寫入遊戲或傳送 Discord。');
+    clearTimeout(deadline);
+    app.exit(0);
+    return;
+  }
   // The same production assets also work with no desktop bridge (the website runtime).
   const webWindow = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } });
   await webWindow.loadURL('lol-draw://app/');
