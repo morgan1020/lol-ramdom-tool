@@ -110,6 +110,10 @@ Windows App 可在「設定 → 資料與備份 → 開啟資料夾」查看實�
 
 ### 多人測試沙盒
 
+預設只連本機。要測試公網，請在專案的 `.local/beta3-wss.txt` 放一行相容第 2 版協定的服務位址，例如 `wss://example.org/rooms`。請勿提交這個檔案。執行 `npm run room:sandbox -- --cloud` 或雙擊 [start-cloud.cmd](../scripts/room-sandbox/start-cloud.cmd)。啟動時會檢查服務，失敗時會停止連線。
+
+執行 `npm run room:sandbox -- --cloud --check` 可自動測試。每次建立模擬隊伍都使用不同識別碼，合成資料會經過指定的公網服務。報告與截圖放在 `release/room-sandbox/cloud/`。計時從主持人按下抽籤起算，分別記錄所有 App 收到結果及收齊模擬換路回報的時間。所有 App 都在同一台電腦執行。
+
 在已安裝相依套件的專案目錄執行 `npm run room:sandbox`，Windows 也可雙擊 [start.cmd](../scripts/room-sandbox/start.cmd)。不需要登入 LoL、開 Discord 或準備第二台電腦。控制台只隨原始碼提供。
 
 初始為五人彈性積分模擬大廳。主持人狐小七與小麥茶使用自動換路，秋刀魚開著 App 手動換路，安妮塔與檸檬糖只在大廳。按「開始抽籤」後，從「本輪回報」查看同一輪的結果。點有底線的玩家名稱可顯示或隱藏該 App。隱藏視窗不會斷開連線。

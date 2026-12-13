@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 
-export function startParticipant(role, url, { run, root, screenshots = [], roster = [] }) {
-  const env = { ...process.env, LOL_ROOM_SERVICE_URL: url, ROOM_SMOKE_RUN: run, ROOM_SMOKE_ROLE: role, SANDBOX_ROSTER: roster.join(',') };
+export function startParticipant(role, url, { run, root, screenshots = [], roster = [], tag = '' }) {
+  const env = { ...process.env, LOL_ROOM_SERVICE_URL: url, ROOM_SMOKE_RUN: run, ROOM_SMOKE_ROLE: role,
+    SANDBOX_ROSTER: roster.join(','), SANDBOX_TAG: tag };
   delete env.ELECTRON_RUN_AS_NODE;
   const child = spawn(process.execPath, [path.join(root, 'scripts', 'sync-room-ui-app.js'), '--no-lcu'], {
     cwd: root, env, stdio: ['ignore', 'inherit', 'inherit', 'ipc'], windowsHide: true

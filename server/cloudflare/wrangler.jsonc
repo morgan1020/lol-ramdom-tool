@@ -1,6 +1,8 @@
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
-  "name": "lol-random-sync-rooms-preview",
+  "name": "lol-random-sync-rooms-beta3",
+  "workers_dev": true,
+  "preview_urls": false,
   "main": "worker.js",
   "compatibility_date": "2026-11-11",
   "durable_objects": {
@@ -13,7 +15,7 @@
     { "tag": "v1", "new_sqlite_classes": ["SyncRoomDurableObject"] },
     { "tag": "v2", "new_sqlite_classes": ["TeamIndexDurableObject"] }
   ],
-  "ratelimits": [{ "name": "ROOM_CONNECTION_LIMITER", "namespace_id": "2026111101", "simple": { "limit": 60, "period": 60 } }],
+  "ratelimits": [{ "name": "ROOM_CONNECTION_LIMITER", "namespace_id": "2026121303", "simple": { "limit": 60, "period": 60 } }],
   "observability": { "enabled": false },
   "vars": {
     "ROOM_TTL_MS": "7200000",

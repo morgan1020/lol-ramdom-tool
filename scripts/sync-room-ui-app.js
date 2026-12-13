@@ -8,34 +8,40 @@ import { fileURLToPath } from 'node:url';
 import { app, ipcMain, session } from 'electron';
 import { uiDriver } from './ui-smoke-driver.js';
 import { validateSyncRoomUrl } from '../src/desktop/syncRoomClient.js';
-import { seats } from './room-sandbox/seats.js';
+import { sandboxSeats } from './room-sandbox/seats.js';
 
 const { ROOM_SMOKE_ROLE: role, ROOM_SMOKE_RUN: run, LOL_ROOM_SERVICE_URL: endpoint } = process.env;
 const service = new URL(validateSyncRoomUrl(endpoint));
 const sandbox = /^seat[0-4]$/.test(role);
+const cloud = sandbox && /^[a-f0-9]{12}$/.test(process.env.SANDBOX_TAG) &&
+  service.protocol === 'wss:' && service.pathname === '/rooms';
+const local = service.protocol === 'ws:' && service.hostname === '127.0.0.1' && service.port &&
+  ['/sync', '/rooms'].includes(service.pathname);
 assert.ok(process.send && (sandbox || ['host', 'guest'].includes(role)) && /^\d+-\d+$/.test(run) &&
-  service.protocol === 'ws:' && service.hostname === '127.0.0.1' && service.port &&
-  ['/sync', '/rooms'].includes(service.pathname), '請透過 room:ui-smoke 啟動本機測試視窗');
+  (local || cloud), '無效的測試服務或啟動參數');
 const root = fileURLToPath(new URL('../', import.meta.url));
 const output = path.join(root, 'release', sandbox ? 'room-sandbox' : service.pathname === '/rooms' ? 'sync-room-cloud-ui-smoke' : 'sync-room-ui-smoke');
-const profile = path.join(output, run, role);
+const profile = path.join(output, cloud ? 'cloud' : '.', run, role);
 mkdirSync(profile, { recursive: true });
 app.setPath('userData', profile);
 app.setPath('sessionData', profile);
 app.disableHardwareAcceleration();
 process.once('disconnect', () => app.quit());
 
-// Restrict the native room transport to this run's local server. Keep the
+// Restrict the native room transport to this run's selected server. Keep the
 // native socket so disconnect/resume exercises the real client and protocol.
 const sockets = new Set();
 const nativeFetch = globalThis.fetch;
 globalThis.fetch = (url, options) => {
-  assert.equal(new URL(url).origin, 'http://' + service.host);
-  return nativeFetch(url, options);
+  const target = new URL(url);
+  assert.equal(target.origin, (cloud ? 'https://' : 'http://') + service.host);
+  assert.equal(target.pathname, service.pathname + '/lookup');
+  return nativeFetch(url, { ...options, redirect: 'error' });
 };
 globalThis.WebSocket = class extends globalThis.WebSocket {
   constructor(url, ...args) {
     assert.equal(new URL(url).origin, service.origin);
+    if (cloud) assert.match(new URL(url).pathname, /^\/rooms\/[A-F0-9]{10}$/);
     super(url, ...args);
     sockets.add(this);
     this.addEventListener('close', () => sockets.delete(this));
@@ -56,7 +62,7 @@ app.once('ready', () => {
   });
 });
 
-const names = sandbox ? seats : ['房主#TW1', '隊友#TW2', '小石#TW3', '小葉#TW4', '小草#TW5', '新朋友#TW6'];
+const names = sandbox ? sandboxSeats(process.env.SANDBOX_TAG) : ['房主#TW1', '隊友#TW2', '小石#TW3', '小葉#TW4', '小草#TW5', '新朋友#TW6'];
 const own = sandbox ? Number(role.at(-1)) : role === 'host' ? 0 : 1;
 const fixture = { changed: false, offline: false, failApply: false, holdDiscord: false };
 if (sandbox) fixture.roster = process.env.SANDBOX_ROSTER.split(',').map(Number);

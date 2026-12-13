@@ -2,10 +2,19 @@ import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { seats } from './seats.js';
+import { discoverSyncRoom } from '../../src/desktop/syncRoomClient.js';
 import { until } from './session.js';
 
 export async function verify(panel, current, output) {
+  const startedAt = new Date().toISOString();
+  const cloud = Boolean(current().endpoint);
+  async function verifyClosed(sandbox) {
+    if (!cloud) return;
+    assert.equal(sandbox.closed, true, '未收到關房確認');
+    const names = sandbox.roster.map(id => sandbox.seats[id]);
+    await until(async () => (await discoverSyncRoom(sandbox.endpoint, names)).status === 'missing',
+      '關房後仍可搜尋到舊房間', 4000);
+  }
   const wc = panel.webContents;
   const errors = [];
   wc.on('console-message', event => { if (event.level === 'error') errors.push(event.message); });
@@ -38,6 +47,20 @@ export async function verify(panel, current, output) {
   const rounds = [];
   async function draw(size, apps) {
     const before = await current().snapshot();
+    const { seats } = current();
+    // Same-machine renderer clocks. Measure the actual button click and IPC
+    // delivery rather than including the controller's polling interval.
+    await Promise.all([...current().apps].map(([id, client]) =>
+      client.run(({ $ }, host, version, count) => {
+        const at = () => performance.timeOrigin + performance.now();
+        const trace = window.drawTrace = {};
+        if (host) $('.primary-draw').addEventListener('click', () => { trace.click = at(); }, { once: true, capture: true });
+        window.stopDrawTrace = window.lolDesktop.syncRoom.onState(({ room }) => {
+          if (room?.result?.version !== version || room.result.archived) return;
+          trace.result ??= at();
+          if (Object.keys(room.applyStatus ?? {}).length === count) trace.complete ??= at();
+        });
+      }, id === 0, before.round + 1, apps)));
     const state = await click('draw');
     assert.equal(state.round, before.round + 1);
     assert.equal(state.rows.filter(r => r.connected).length, apps);
@@ -75,7 +98,15 @@ export async function verify(panel, current, output) {
           $('.is-own-result .receipt.' + receipt), '玩家畫面回報不同步');
       }, size, seats[id], status);
     }
-    rounds.push({ round: state.round, size, apps, reports: state.rows.map(r => r.status) });
+    const traces = await Promise.all([...current().apps.values()].map(client => client.run(() => {
+      window.stopDrawTrace();
+      return window.drawTrace;
+    })));
+    const elapsed = key => Math.round(Math.max(...traces.map(t => t[key])) - traces[0].click);
+    const resultMs = elapsed('result');
+    const receiptsMs = elapsed('complete');
+    assert.ok(resultMs >= 0 && receiptsMs >= resultMs && traces.length === apps);
+    rounds.push({ round: state.round, size, apps, resultMs, receiptsMs, reports: state.rows.map(r => r.status) });
     return state;
   }
 
@@ -122,6 +153,7 @@ export async function verify(panel, current, output) {
   for (const id of [2, 3, 4]) await click('auto', id);
   await draw(5, 5);
   await capture('five-apps');
+  if (cloud) for (let i = 0; i < 4; i++) await draw(5, 5);
   assert.ok((await click('drop')).archived);
   await click('roster', 3);
   await click('confirm');
@@ -151,9 +183,13 @@ export async function verify(panel, current, output) {
   assert.notEqual(current(), initial);
   assert.equal(initial.apps.size, 0);
   assert.ok(previousClients.every(client => !client.alive));
+  await verifyClosed(initial);
   await draw(5, 3);
+  await current().stop();
+  await verifyClosed(current());
   assert.deepEqual(errors, []);
-  const report = { completedAt: new Date().toISOString(), steps, rounds, reset: true, offlineBlocked: true,
+  const report = { startedAt, completedAt: new Date().toISOString(), cloud, verifiedCloudClosures: cloud ? 2 : 0,
+    steps, rounds, reset: true, offlineBlocked: true,
     rosterChangedDuringRead: true, reconnectWithoutReplay: true, checkedSecondary: true, liveGame: false, discord: false };
   await writeFile(path.join(output, 'result.json'), JSON.stringify(report, null, 2));
   console.log('多人沙盒通過 ' + steps.length + ' 次操作，' + rounds.length + ' 輪同步抽籤');

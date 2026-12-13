@@ -6,6 +6,8 @@
 
 ## 在同一台電腦試玩
 
+Beta 3 的 Cloudflare 設定使用獨立的 `lol-random-sync-rooms-beta3` Worker 與新的房間、隊伍索引儲存空間。舊預覽服務的 workers.dev 和預覽網址已停用。若已有新版服務位址，可用[多人測試沙盒](guide.md#多人測試沙盒)讓五個模擬 App 透過公網連線。
+
 安裝相依套件後，在專案目錄執行 `npm run room:demo`。它會開啟兩個隔離的測試 App、本機 WebSocket 及五人模擬大廳。示範程式會預先選擇模擬套用，正式 App 首次使用則預設關閉。
 
 1. 主持人的視窗按「建立房間」，隊員視窗按「加入目前隊伍」。

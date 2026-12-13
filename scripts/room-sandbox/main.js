@@ -3,10 +3,12 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Sandbox } from './session.js';
+import { cloudEndpoint } from './cloud.js';
 
 const directory = fileURLToPath(new URL('.', import.meta.url));
 const root = path.resolve(directory, '../..');
-const output = path.join(root, 'release', 'room-sandbox');
+const cloud = process.argv.includes('--cloud');
+const output = path.join(root, 'release', 'room-sandbox', cloud ? 'cloud' : '.');
 const profile = path.join(output, Date.now() + '-' + process.pid, 'panel');
 const check = process.argv.includes('--check');
 mkdirSync(profile, { recursive: true });
@@ -31,7 +33,7 @@ async function close(code = 0) {
 async function reset() {
   await session?.stop();
   if (stopping) throw new Error('控制台已關閉');
-  session = new Sandbox(root);
+  session = new Sandbox(root, cloud ? await cloudEndpoint(root) : null);
   await session.start();
   return '已重設為五人隊伍與三個 App';
 }
@@ -39,7 +41,7 @@ async function reset() {
 function publish(reply) {
   if (stopping || panel.isDestroyed()) return;
   const payload = JSON.stringify(reply);
-  if (payload !== last) panel.webContents.send('sandbox:state', reply);
+  if (payload !== last) panel.webContents.send('sandbox:state', { ...reply, cloud });
   last = payload;
 }
 
@@ -66,14 +68,14 @@ async function launch() {
       reply.state = await session.snapshot();
     } catch (error) {
       reply.error = error.message;
-      reply.state = await session.snapshot().catch(() => null);
+      reply.state = await session?.snapshot().catch(() => null);
     } finally {
       last = '';
       busy = false;
     }
     return reply;
   });
-  await panel.loadFile(path.join(directory, 'index.html'));
+  await panel.loadFile(path.join(directory, 'index.html'), { hash: cloud ? 'cloud' : 'local' });
   try {
     await reset();
     publish({ ready: true, state: await session.snapshot() });
@@ -86,7 +88,7 @@ async function launch() {
   if (stopping) return;
   let polling = false;
   timer = setInterval(async () => {
-    if (busy || polling || stopping) return;
+    if (busy || polling || stopping || !session) return;
     polling = true;
     const current = session;
     const reply = await current.snapshot().then(state => ({ state }), () => ({ fatal: 'App 已關閉或離開房間，請重設沙盒' }));
@@ -95,6 +97,7 @@ async function launch() {
   }, 700);
   if (check) {
     const { verify } = await import('./verify.js');
+    clearInterval(timer);
     await verify(panel, () => session, output);
     await close();
   }

@@ -1,7 +1,8 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { createSyncRoomServer } from '../../server/syncRoomServer.js';
 import { startParticipant } from '../room-participant.js';
-import { seats } from './seats.js';
+import { randomBytes } from 'node:crypto';
+import { sandboxSeats, seats } from './seats.js';
 
 const name = id => seats[id].split('#')[0];
 const indexes = () => seats.map((_, id) => id);
@@ -16,8 +17,11 @@ export async function until(probe, message, limit = 14000) {
 }
 
 export class Sandbox {
-  constructor(root) {
+  constructor(root, endpoint = null) {
     this.root = root;
+    this.endpoint = endpoint;
+    this.tag = endpoint ? randomBytes(6).toString('hex') : '';
+    this.seats = sandboxSeats(this.tag);
     this.apps = new Map();
     this.failed = new Set();
     this.roster = indexes();
@@ -25,7 +29,7 @@ export class Sandbox {
   }
 
   async start() {
-    this.server = await createSyncRoomServer();
+    if (!this.endpoint) this.server = await createSyncRoomServer();
     await this.connect(0);
     await this.connect(1);
     await this.connect(2);
@@ -34,6 +38,17 @@ export class Sandbox {
   stop() {
     this.stopping ??= (async () => {
       const apps = [...this.apps.values()];
+      const host = this.apps.get(0);
+      if (this.endpoint && host?.alive) {
+        try {
+          this.closed = await host.run(async () => {
+            const api = window.lolDesktop.syncRoom;
+            if (!(await api.getState()).state.room) return false;
+            return (await api.command({ type: 'leave' })).ok;
+          });
+        } catch { this.closed = false; }
+        if (!this.closed) console.warn('無法確認公網房間已關閉，請檢查服務清理狀態');
+      }
       this.apps.clear();
       await Promise.allSettled(apps.map(client => client.stop()));
       await this.server?.close();
@@ -44,8 +59,8 @@ export class Sandbox {
   async connect(id) {
     if (this.stopping) throw new Error('已關閉沙盒');
     if (this.apps.has(id) || !this.roster.includes(id)) throw new Error('請選擇大廳內尚未連線的玩家');
-    const client = startParticipant('seat' + id, this.server.url, {
-      root: this.root, run: Date.now() + '-' + process.pid, roster: this.roster
+    const client = startParticipant('seat' + id, this.endpoint || this.server.url, {
+      root: this.root, run: Date.now() + '-' + process.pid, roster: this.roster, tag: this.tag
     });
     this.apps.set(id, client);
     try {
@@ -64,11 +79,11 @@ export class Sandbox {
         await host.run(async ({ button, click, wait }, label) => {
           await wait(() => button(label) && !button(label).disabled, '主持人未收到加入申請');
           click(label);
-        }, '核准 ' + seats[id]);
+        }, '核准 ' + this.seats[id]);
       }
       await client.run(async ({ $, wait }, own) => {
         await wait(() => $('.sync-room-panel .is-own-result')?.dataset.playerId === own, '未通過房間核准');
-      }, seats[id]);
+      }, this.seats[id]);
       await until(async () => (await host.state()).room.members.filter(m => !m.manual && m.connected).length === this.apps.size,
         '未收到所有連線狀態');
     } catch (error) {
@@ -85,15 +100,15 @@ export class Sandbox {
     this.apps.delete(id);
     this.failed.delete(id);
     const host = this.apps.get(0);
-    if ((await host.state()).room?.members.some(m => m.name === seats[id] && !m.manual)) {
+    if ((await host.state()).room?.members.some(m => m.name === this.seats[id] && !m.manual)) {
       await host.run(async ({ click, wait, button }, label) => {
         await wait(() => button(label) && !button(label).disabled);
         click(label);
         await wait(() => button('確認移出'));
         click('確認移出');
-      }, '移除 ' + seats[id]);
+      }, '移除 ' + this.seats[id]);
     }
-    await until(async () => (await host.state()).room.members.some(m => m.name === seats[id] && m.manual),
+    await until(async () => (await host.state()).room.members.some(m => m.name === this.seats[id] && m.manual),
       '未切回手動換路');
   }
 
@@ -135,7 +150,7 @@ export class Sandbox {
   }
 
   async act(action, id) {
-    if (!Number.isInteger(id) || !seats[id]) throw new Error('無效的玩家');
+    if (!Number.isInteger(id) || !this.seats[id]) throw new Error('無效的玩家');
     const host = this.apps.get(0);
     const peer = this.apps.get(id);
     if (action === 'view' && peer) {
@@ -217,8 +232,8 @@ export class Sandbox {
     const rows = await Promise.all(indexes().map(async id => {
       const client = this.apps.get(id);
       const state = client?.alive ? await client.state() : null;
-      const player = room.members.find(m => m.name === seats[id]);
-      const result = room.result?.results.find(r => r.name === seats[id]);
+      const player = room.members.find(m => m.name === this.seats[id]);
+      const result = room.result?.results.find(r => r.name === this.seats[id]);
       return {
         id, name: name(id), present: this.roster.includes(id), active: Boolean(client),
         connected: Boolean(player?.connected && state?.connection === 'connected'),

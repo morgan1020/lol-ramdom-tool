@@ -1,4 +1,9 @@
 const $ = selector => document.querySelector(selector);
+if (location.hash === '#cloud') {
+  $('.local').textContent = '公網測試 · WSS';
+  $('.local').classList.add('gold');
+  document.title = '多人測試沙盒 · 公網';
+}
 let last;
 let busy = true;
 let error = '';
