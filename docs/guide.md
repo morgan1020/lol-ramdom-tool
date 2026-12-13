@@ -1,6 +1,6 @@
 # 使用與開發說明
 
-這份說明對應 1.5.0-beta.3 開發版。既有 [v1.4.3 下載檔](../README.md#網站與-windows-app)的畫面與功能不同。新版好友同步需搭配同一版房間服務。
+這份說明對應 1.5.0-beta.3 測試版。既有 [v1.4.3 下載檔](../README.md#網站與-windows-app)的畫面與功能不同。新版好友同步需搭配同一版房間服務。
 
 ## 一個人替全隊抽
 
@@ -166,7 +166,7 @@ Windows App 可在「設定 → 資料與備份 → 開啟資料夾」查看實�
 - `npm run desktop:build -- --publish never` 產生 Windows x64 安裝版 `LOL-Random-Tool-<版本>-Windows-Setup.exe` 與免安裝版 `LOL-Random-Tool-<版本>-Windows.exe`。只需要安裝版可執行 `npm run desktop:installer -- --publish never`。
 - `npm run room:preview:pack` 產生 `release/room-preview/win-unpacked/`。使用獨立 App 名稱和資料夾，需保留整個資料夾。預覽版與日常版仍能存取同一個 LoL 客戶端，避免同時啟用兩邊的自動套用。
 
-安裝版可選擇安裝路徑。更新前可先匯出統計，再使用新版安裝程式，從「設定」確認版本。免安裝版只需執行對應版本檔案。程式採手動更新，解除安裝預設保留 App 資料。請自行核對檔案來源與雜湊，這份開發版未簽章。
+安裝版可選擇安裝路徑。更新前可先匯出統計，再使用新版安裝程式，從「設定」確認版本。免安裝版只需執行對應版本檔案。程式採手動更新，解除安裝預設保留 App 資料。請自行核對檔案來源與雜湊，這次的 Windows 測試版未簽章。
 
 ### Cloudflare Pages 部署
 

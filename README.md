@@ -18,16 +18,18 @@
 
 ## 網站與 Windows App
 
-| 功能 | 網站 | Windows App 開發版 |
+| 功能 | 網站 | Windows App Beta 3 |
 | --- | --- | --- |
 | 手動名單、抽分路與抽英雄 | ✓ | ✓ |
 | 統計、備份、Discord 分享 | ✓ | ✓ |
 | 跟隨 LoL 大廳、選擇性套用自己的分路 | — | ✓ |
 | 好友同步、記住裝置、縮至系統匣 | — | 需相容的房間服務才能同步 |
 
-**Windows x64 v1.4.3**　[安裝版](https://github.com/morgan1020/lol-ramdom-tool/releases/download/v1.4.3/LOL-Random-Tool-1.4.3-Windows-Setup.exe) · [免安裝版](https://github.com/morgan1020/lol-ramdom-tool/releases/download/v1.4.3/LOL-Random-Tool-1.4.3-Windows.exe) · [版本紀錄](https://github.com/morgan1020/lol-ramdom-tool/releases)
+**Windows x64 v1.5.0-beta.3**　[安裝版](https://github.com/morgan1020/lol-ramdom-tool/releases/download/v1.5.0-beta.3/LOL-Random-Tool-1.5.0-beta.3-Windows-Setup.exe) · [免安裝版](https://github.com/morgan1020/lol-ramdom-tool/releases/download/v1.5.0-beta.3/LOL-Random-Tool-1.5.0-beta.3-Windows.exe) · [更新說明與 SHA-256](https://github.com/morgan1020/lol-ramdom-tool/releases/tag/v1.5.0-beta.3)
 
-這裡的畫面與操作說明以 **1.5.0-beta.3 開發版** 為準。上方 v1.4.3 下載檔未包含新版好友同步，線上網站也可能與這個分支不同。Windows 版手動更新，無需另裝 Node.js。網站與 App 的資料各自保存在裝置上，可用統計備份搬移。
+**穩定版 v1.4.3**　[安裝版](https://github.com/morgan1020/lol-ramdom-tool/releases/download/v1.4.3/LOL-Random-Tool-1.4.3-Windows-Setup.exe) · [免安裝版](https://github.com/morgan1020/lol-ramdom-tool/releases/download/v1.4.3/LOL-Random-Tool-1.4.3-Windows.exe) · [版本紀錄](https://github.com/morgan1020/lol-ramdom-tool/releases)
+
+Beta 3 下載檔已內建新版好友同步服務。舊版測試服務已停用，想同步的朋友請一起更新至 Beta 3。穩定版 v1.4.3 不含好友同步。Windows 版手動更新，無需另裝 Node.js。網站與 App 的資料各自保存在裝置上，可用統計備份搬移。
 
 平常只要一個人開 App 就能替全隊抽。想讓部分朋友自行套用分路，再開啟[好友同步](docs/multiplayer-cloud.md)。沒裝 App 的朋友仍能參加，手動換路即可。
 
