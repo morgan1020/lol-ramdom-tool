@@ -25,13 +25,16 @@ const names = ['測試主持人#DEMO', '測試朋友#DEMO', '測試隊友#DEMO1'
 const firstPositions = ['TOP', 'JUNGLE', 'MIDDLE', 'FILL', 'UNSELECTED'];
 const ownIndex = role === 'host' ? 0 : 1;
 const ownId = 'demo-' + ownIndex;
-const localRoom = { queueId: 420, mapId: 11, isCustom: false, localPlayerId: ownId };
+const localRoom = { partyId: '11111111-1234-4321-aaaa-222222222222', queueId: 420, mapId: 11, isCustom: false, localPlayerId: ownId };
 process.on('message', message => { if (message?.type === 'shutdown') app.quit(); });
 process.on('disconnect', () => app.quit());
 
 const windowReady = once(app, 'browser-window-created');
 const { configureLobbyFixture } = await import('../src/desktop/main.js');
 configureLobbyFixture({
+  async send(_, results) {
+    console.log('模擬 Discord 傳送 ' + results.length + ' 位玩家的分路');
+  },
   read: () => ({ ok: true, lobby: {
     ...localRoom, fetchedAt: new Date().toISOString(),
     players: names.map((name, index) => ({
@@ -67,7 +70,7 @@ async function seedProfile(host) {
   }
 }
 
-async function openRoomDialog(service, action) {
+async function openRoomDialog(service) {
   async function waitFor(check, message) {
     for (let i = 0; i < 200; i++) {
       const value = check();
@@ -86,9 +89,8 @@ async function openRoomDialog(service, action) {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, service);
     input.dispatchEvent(new Event('input', { bubbles: true }));
   }
-  const button = await waitFor(() => [...dialog.querySelectorAll('.pair-actions button:not(:disabled)')]
-    .find(item => item.textContent.trim() === action), '找不到' + action);
-  if (input.value !== service || !dialog.querySelector('[role="switch"][aria-checked="true"]')) {
+  const button = await waitFor(() => dialog.querySelector('[aria-label="好友自動同步"]:enabled'), '找不到好友自動同步');
+  if (input.value !== service || !dialog.querySelector('[aria-label="自動套用我的分路"][aria-checked="true"]')) {
     throw new Error('好友同步測試欄位預填失敗');
   }
   button.focus();
@@ -117,8 +119,7 @@ async function launch() {
   const ready = once(contents, 'did-finish-load');
   contents.reload();
   await ready;
-  const action = role === 'host' ? '建立房間' : '加入目前隊伍';
-  await contents.executeJavaScript(`(${openRoomDialog})(${JSON.stringify(url.href)}, ${JSON.stringify(action)})`);
+  await contents.executeJavaScript(`(${openRoomDialog})(${JSON.stringify(url.href)})`);
   window.show();
   process.send?.({ type: 'ready' });
 }

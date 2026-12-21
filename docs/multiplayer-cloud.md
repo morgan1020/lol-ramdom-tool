@@ -1,6 +1,6 @@
 # 好友同步與房間服務
 
-以 1.5.0-beta.4 測試版為準。一般抽籤不需要網路房間，一個人開 App 就能幫整隊抽。只有想一起看結果、在自己的電腦套用分路時，才需要加入同一個房間。
+好友自動同步請先讀 [v1.6 Beta 指南](desktop-beta.md)，需要更新後的服務。以下手動房間流程以 1.5.0-beta.4 測試版為準。一般抽籤不需要網路房間，一個人開 App 就能幫整隊抽。只有想一起看結果、在自己的電腦套用分路時，才需要加入同一個房間。
 
 這個版本使用第 2 版房間協定。Beta 3 和 Beta 4 使用相同的房間協定。Beta 2 及更早的測試版請先更新。GitHub 發布的 Beta 4 安裝版與免安裝版均已內建測試服務位址。自行從原始碼建置時預設不含位址，跨電腦請提供相容的 WSS 服務。
 
@@ -10,7 +10,7 @@ Beta 4 沿用 Beta 3 的 `lol-random-sync-rooms-beta3` Worker，以及原有的�
 
 安裝相依套件後，在專案目錄執行 `npm run room:demo`。它會開啟兩個隔離的測試 App、本機 WebSocket 及五人模擬大廳。示範程式會預先選擇模擬套用，正式 App 首次使用則預設關閉。
 
-1. 主持人的視窗按「建立房間」，隊員視窗按「加入目前隊伍」。
+1. 測試手動房間時，兩邊都展開「舊版服務與手動配對」。主持人的視窗按「建立房間」，隊員視窗按「加入目前隊伍」。
 2. 主持人確認申請，按「核准」。兩端都應顯示隊伍五人、App 在線兩人。其餘三位以手動換路參加。
 3. 主持人指定其中一人的主位，按「開始抽籤」。比對兩邊結果，再讓其中一人關掉自動套用，重新抽一次。
 4. 點房碼可以複製邀請。關房或退出時會提示確認。關閉這兩個視窗，或在終端機按 Ctrl+C 結束示範。
@@ -82,8 +82,8 @@ Beta 4 沿用 Beta 3 的 `lol-random-sync-rooms-beta3` Worker，以及原有的�
 
 ### 維運與實機驗收
 
-Worker 設定在 `server/cloudflare/wrangler.jsonc`。維運者應先決定目標服務名稱、Cloudflare 帳號與資料保存方式，核對 `SYNC_ROOMS`、`TEAM_INDEX`、`ROOM_CONNECTION_LIMITER` 和既有資料移轉。舊版使用者仍可能連線到原本的預覽服務，請勿直接以不相容的協定取代使用中的服務。
+1.6 Beta 使用 `server/cloudflare/wrangler.beta16.jsonc`，房間、隊伍索引與流量限制均與舊版分開。原本的 `server/cloudflare/wrangler.jsonc` 指向 1.5 Beta 3／4 的 Worker，不要用該設定部署 1.6。維運者應先決定目標服務名稱、Cloudflare 帳號與資料保存方式，核對 `SYNC_ROOMS`、`TEAM_INDEX`、`ROOM_CONNECTION_LIMITER` 和既有資料移轉。舊版使用者仍可能連線到原本的預覽服務，請勿直接以不相容的協定取代使用中的服務。
 
-取得部署授權並確認目標後才執行 `npx wrangler deploy --config server/cloudflare/wrangler.jsonc`。部署後的 `/health` 預期回傳 `ok` 與 `protocol: 2`。`npm run room:cloud:smoke -- --url wss://example.invalid/rooms` 會在指定服務上建立並關閉測試房間，需使用獲准的測試端點。
+取得部署授權並確認目標後才執行 `npx wrangler deploy --config server/cloudflare/wrangler.beta16.jsonc`。部署後的 `/health` 預期回傳 `ok` 與 `protocol: 2`。`npm run room:cloud:smoke -- --url wss://example.invalid/rooms` 會在指定服務上建立並關閉測試房間，需使用獲准的測試端點。
 
 同機合成測試通過後，可依[兩台電腦驗收清單](beta-two-pc-test.md)檢查不同環境。2026-11-11 的[本機紀錄](multiplayer-validation-2026-11-11.md)與[雲端紀錄](multiplayer-cloud-validation-2026-11-11.md)僅描述當時版本。

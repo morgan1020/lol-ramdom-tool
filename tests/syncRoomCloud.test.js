@@ -461,3 +461,9 @@ test('休眠中的 DO 自動回應 heartbeat，維持 revision 與結果不變',
   assert.equal(after.room.result.version, before.room.result.version + 1);
   await host.send({ type: 'close', requestId: 6 });
 });
+
+import { groupScenario } from './helpers/groupScenario.js';
+test('v2 Worker 簽章群組、跨大廳隔離、指定與隊長轉移', async t => {
+  const { base } = await runtime(t);
+  await groupScenario(t, base);
+});

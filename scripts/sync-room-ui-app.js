@@ -6,7 +6,7 @@ import { sandboxLobby } from './room-sandbox/lcu.js';
 import { mkdirSync, readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, ipcMain, session } from 'electron';
+import { app, ipcMain, session, dialog, BrowserWindow } from 'electron';
 import { uiDriver } from './ui-smoke-driver.js';
 import { validateSyncRoomUrl } from '../src/desktop/syncRoomClient.js';
 import { sandboxSeats } from './room-sandbox/seats.js';
@@ -32,6 +32,7 @@ process.once('disconnect', () => app.quit());
 // Restrict the native room transport to this run's selected server. Keep the
 // native socket so disconnect/resume exercises the real client and protocol.
 const sockets = new Set();
+let group;
 const nativeFetch = globalThis.fetch;
 globalThis.fetch = (url, options) => {
   const target = new URL(url);
@@ -45,6 +46,10 @@ globalThis.WebSocket = class extends globalThis.WebSocket {
     if (cloud) assert.match(new URL(url).pathname, /^\/rooms\/[A-F0-9]{10}$/);
     super(url, ...args);
     sockets.add(this);
+    this.addEventListener('message', event => {
+      const { room } = JSON.parse(event.data);
+      if (room?.protocol === 2) group = { id: room.roomId, online: room.members?.filter(m => m.connected).length };
+    });
     this.addEventListener('close', () => sockets.delete(this));
   }
   send(message) {
@@ -69,6 +74,7 @@ const fixture = { changed: false, offline: false, failApply: false, holdDiscord:
 if (sandbox) fixture.roster = process.env.SANDBOX_ROSTER.split(',').map(Number);
 const writes = [];
 const sends = [];
+const notices = [];
 let delivery;
 let heldRead;
 const windowReady = once(app, 'browser-window-created');
@@ -81,6 +87,16 @@ async function beforeRead() {
 }
 const diagnosticFile = path.join(profile, 'data', 'diagnostics.jsonl');
 configureLobbyFixture(sandbox ? sandboxLobby({ names, own, fixture, attempts: writes, beforeRead }) : {
+  notify(body) { notices.push(body); },
+  async send(url, results) {
+    assert.ok(url.endsWith('/synthetic_test_only'));
+    sends.push({ results, destinationId: url.split('/').at(-2) });
+    if (fixture.holdDiscord) {
+      delivery = Promise.withResolvers();
+      const response = await delivery.promise;
+      if (!response.ok) throw new Error(response.message);
+    }
+  },
   async read() {
     if (fixture.offline) return { ok: false, message: '模擬大廳離線' };
     const players = [0, 1, 2, 3, fixture.changed ? 5 : 4].map(index => ({
@@ -88,7 +104,7 @@ configureLobbyFixture(sandbox ? sandboxLobby({ names, own, fixture, attempts: wr
       firstPosition: 'FILL', secondPosition: 'UNSELECTED'
     }));
     return { ok: true, lobby: {
-      players, localPlayerId: 'fixture-' + own, mapId: 11, queueId: 420, isCustom: false, fetchedAt: new Date().toISOString()
+      partyId: fixture.partyId ?? 'abcd1234-1234-4444-aaaa-111111111111', players, localPlayerId: 'fixture-' + own, mapId: 11, queueId: 420, isCustom: false, fetchedAt: new Date().toISOString()
     } };
   },
   apply(results, name, resultId, playerId) {
@@ -102,14 +118,15 @@ configureLobbyFixture(sandbox ? sandboxLobby({ names, own, fixture, attempts: wr
 });
 
 async function launch() {
-  const [, win] = await windowReady;
+  let [, win] = await windowReady;
+  dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: false });
   if (sandbox) {
     win.hide();
     win.on('page-title-updated', event => event.preventDefault());
     win.setTitle('沙盒 · ' + names[own]);
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   }
-  const driver = uiDriver(win, output);
+  let driver = uiDriver(win, output);
   ipcMain.removeHandler('data:discord-send');
   ipcMain.handle('data:discord-send', async (event, results, destinationId) => {
     assert.equal(event.sender, win.webContents);
@@ -133,7 +150,7 @@ async function launch() {
       check(state.trustAvailable, '系統加密無法使用，無法測試裝置信任');
     }, endpoint, fixture.roster?.length ?? 5);
   }
-  const contents = win.webContents;
+  let contents = win.webContents;
   if (!contents.getURL() || contents.isLoading()) await once(contents, 'did-finish-load');
   await initialize();
 
@@ -168,9 +185,10 @@ async function launch() {
         return driver.capture(args[0]);
       }
       case 'fixture': Object.assign(fixture, args[0]); return;
-      case 'visible': return win.isVisible();
-      case 'metrics': return { writes, sends, blockedRequests,
-        diagnostics: sandbox && existsSync(diagnosticFile) ? readFileSync(diagnosticFile, 'utf8').trim().split('\n').map(JSON.parse) : [], errors: driver.errors, visible: win.isVisible() };
+      case 'visible': return (!win.isDestroyed() && win.isVisible());
+      case 'crash': contents.forcefullyCrashRenderer(); return;
+      case 'metrics': return { group, writes, sends, notices, windows: BrowserWindow.getAllWindows().length, blockedRequests,
+        diagnostics: sandbox && existsSync(diagnosticFile) ? readFileSync(diagnosticFile, 'utf8').trim().split('\n').map(JSON.parse) : [], errors: driver.errors, visible: (!win.isDestroyed() && win.isVisible()) };
       case 'fail-delivery':
         assert.ok(delivery, '沒有待回覆的模擬 Discord 傳送');
         fixture.holdDiscord = false;
@@ -191,15 +209,29 @@ async function launch() {
       }
       // Restore Electron's normal throttling for the tray scenario.
       case 'background': contents.setBackgroundThrottling(true); return;
-      case 'restore': app.emit('second-instance'); contents.setBackgroundThrottling(false); return;
+      case 'restore': {
+        app.emit('second-instance');
+        win = BrowserWindow.getAllWindows()[0];
+        contents = win.webContents;
+        driver = uiDriver(win, output);
+        await once(contents, 'did-finish-load');
+        await initialize();
+        return;
+      }
       default: throw new Error('未知的測試操作');
     }
   }
 
   process.on('message', async request => {
     if (request.action === 'shutdown') return app.quit();
-    if (request.action === 'close-window') return win.close();
     try {
+      if (request.action === 'close-window') {
+        win.close();
+        return await driver.run(async ({ $, wait, click }) => {
+          await wait(() => $('.close-window-dialog[open]'));
+          setTimeout(() => click('完全結束', $('.close-window-dialog')), 30);
+        });
+      }
       const value = await handle(request);
       process.send({ id: request.id, value });
     } catch (error) {

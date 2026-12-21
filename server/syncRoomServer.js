@@ -88,6 +88,7 @@ export async function createSyncRoomServer({ host = '127.0.0.1', port = 0, maxRo
     onDiscovery('put');
   }
   function bind(socket, session) {
+    clearTimeout(session.expiry);
     const previous = session.socket;
     session.socket = socket;
     socket.session = session;
@@ -153,15 +154,20 @@ export async function createSyncRoomServer({ host = '127.0.0.1', port = 0, maxRo
             if (type === 'create' && rooms.size >= maxRooms) throw new Error('房間數量已滿，請稍後再試');
             const memberId = randomUUID();
             let entry;
+            if (request.group !== undefined && (!isTeamKey(request.group) || !deviceId || requestedRoomId !== request.group.slice(0, 10).toUpperCase())) throw new Error('同步群組驗證失敗');
             if (type === 'create') {
               let roomId;
-              do { roomId = roomCode(); } while (rooms.has(roomId));
-              entry = { state: createRoom({ roomId, hostId: memberId, hostName: request.name, deviceId }, now()),
+              if (request.group) {
+                roomId = requestedRoomId;
+                if (rooms.has(roomId)) throw new Error('群組已建立');
+              } else do { roomId = roomCode(); } while (rooms.has(roomId));
+              entry = { state: createRoom({ roomId, hostId: memberId, hostName: request.name, deviceId, group: request.group }, now()),
                 hostTag: hostTag(roomId, deviceId, hashTeam), lastActive: now() };
               rooms.set(roomId, entry);
             } else {
               entry = typeof request.roomId === 'string' ? rooms.get(request.roomId.toUpperCase()) : null;
               if (!entry) throw new Error('找不到房間，請確認房間代碼');
+              if (entry.state.group !== request.group) throw new Error('群組不符');
               if (request.teamKey !== undefined && (!isTeamKey(request.teamKey) || entry.teamKey !== request.teamKey ||
                 !(teamRooms.get(entry.teamKey)?.get(entry.state.roomId)?.expiresAt > now()) || entry.hostDisconnectedAt != null ||
                 now() - entry.lastActive >= roomTtlMs)) throw new Error('隊伍房間已變更，請使用邀請加入');
@@ -191,7 +197,7 @@ export async function createSyncRoomServer({ host = '127.0.0.1', port = 0, maxRo
           const command = roomCommand(request);
           if (type !== 'leave' && roomForMember(entry.state, session.memberId).pendingApproval) throw new Error('請等待主持人核准加入');
           const next = reduceRoom(entry.state, session.memberId, command, { now: now(), createMemberId: randomUUID });
-          if (type === 'sync-lobby') {
+          if (type === 'sync-lobby' && !next.protocol) {
             // Node's hash is synchronous so room mutation and index updates share one turn.
             indexLobby(entry, teamKey(next.members.map(member => member.name), hashTeam));
           }
@@ -231,6 +237,17 @@ export async function createSyncRoomServer({ host = '127.0.0.1', port = 0, maxRo
       if (!entry || entry.state.closed || ![...entry.state.members, ...entry.state.pendingMembers].some(member => member.id === session.memberId)) return;
       entry.state = reduceRoom(entry.state, session.memberId, { type: 'connection', connected: false });
       if (session.memberId === entry.state.hostId) entry.hostDisconnectedAt = now();
+      if (entry.state.protocol) {
+        session.expiry = setTimeout(() => {
+          if (rooms.get(session.roomId) !== entry || sessions.get(session.token) !== session || session.socket) return;
+          if (entry.state.hostId === session.memberId) entry.hostDisconnectedAt = null;
+          entry.state = reduceRoom(entry.state, session.memberId, { type: 'leave' }, { createMemberId: randomUUID });
+          sessions.delete(session.token);
+          if (entry.state.closed) removeRoom(session.roomId, '同步已結束');
+          else broadcast(entry);
+        }, 15000);
+        session.expiry.unref();
+      }
       broadcast(entry);
     });
   });
@@ -241,7 +258,7 @@ export async function createSyncRoomServer({ host = '127.0.0.1', port = 0, maxRo
       if (!entries.size) teamRooms.delete(key);
     }
     for (const [id, entry] of rooms) {
-      if (entry.hostDisconnectedAt != null && now() - entry.hostDisconnectedAt >= hostDisconnectGraceMs) {
+      if (!entry.state.protocol && entry.hostDisconnectedAt != null && now() - entry.hostDisconnectedAt >= hostDisconnectGraceMs) {
         removeRoom(id, '主持人離線超過期限，房間已關閉');
       } else if (now() - entry.lastActive >= roomTtlMs) removeRoom(id, '房間閒置已到期，請重新建立');
     }

@@ -6,7 +6,7 @@ export const isDeviceId = value => typeof value === 'string' && /^[a-f0-9]{64}$/
 export function deviceMessage(challenge, request) {
   return new TextEncoder().encode(JSON.stringify([
     'lol-draw/device-v2', challenge, request.type, request.roomId, request.name,
-    request.teamKey, request.expectedHost, request.handshakeToken ?? request.token
+    request.teamKey, request.expectedHost, request.handshakeToken ?? request.token, ...(request.group ? [request.group] : [])
   ]));
 }
 

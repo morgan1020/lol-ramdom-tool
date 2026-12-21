@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useEffect, useRef, useState } from 'react';
 import { drawAssignments } from '../domain/draw.js';
 import { changePreference, checkLobby, keepPreferences } from '../domain/rosterView.js';
 import { isValidPlayerName } from '../domain/statsBackup.js';
@@ -9,14 +9,23 @@ const fromTeam = (team, preferences = {}) => ({
   ...emptyBoard(), team, players: team.players, preferences: keepPreferences(preferences, team.names)
 });
 
-export function useSoloDraw({ lobby = {}, prefs, history, discord, suspended = false }) {
-  const [manual, setManual] = useState(emptyBoard);
-  const [client, setClient] = useState(emptyBoard);
+export function useSoloDraw({ initialData, lobby = {}, prefs, history, discord, suspended = false }) {
+  const api = window.lolDesktop;
+  const saved = initialData?.board;
+  const [manual, setManual] = useState(saved?.manual ?? emptyBoard);
+  const [client, setClient] = useState(saved?.client ?? emptyBoard);
   const [working, setWorking] = useState(false);
-  const [review, setReview] = useState(false);
-  const [error, setError] = useState('');
-  const [applied, setApplied] = useState(null);
-  const sequence = useRef(0);
+  const [review, setReview] = useState(saved?.review ?? false);
+  const [error, setError] = useState(saved?.error ?? '');
+  const [applied, setApplied] = useState(saved?.applied?.state === 'applying'
+    ? { ...saved.applied, state: 'failed', error: '請先確認 LoL 分路，不會自動重送。' } : saved?.applied ?? null);
+  useLayoutEffect(() => {
+    api?.saveBoard?.({ manual, client, applied, review, error });
+  }, [manual, client, applied, review, error]);
+  useEffect(() => api?.subscribe?.('account', () => {
+    setClient(emptyBoard()); setApplied(null); setReview(false);
+  }), [api]);
+  const sequence = useRef(Date.now());
   const lock = useRef(false);
   const { follow, autoApply } = prefs;
   const board = follow ? client : manual;

@@ -55,3 +55,22 @@ export function startParticipant(role, url, { run, root, screenshots = [], roste
     }
   };
 }
+
+export async function setApply(client, enabled, expectChange = true) {
+  await client.run(async ({ $, wait, check }, enabled, expectChange) => {
+    const scope = $('dialog.sync-connect-dialog[open]') || $('.sync-room-panel');
+    const control = () => $('[aria-label="自動套用我的分路"]', scope);
+    await wait(() => control() && !control().disabled);
+    if (control().getAttribute('aria-checked') === String(enabled)) {
+      check(!expectChange, '自動套用開關初值錯誤');
+      return;
+    }
+    control().click();
+    if (enabled) {
+      const confirm = () => [...document.querySelectorAll('dialog[open] button')].find(b => b.textContent === '確認啟用');
+      await wait(confirm);
+      confirm().click();
+    }
+    await wait(() => !control().disabled && control().getAttribute('aria-checked') === String(enabled));
+  }, enabled, expectChange);
+}

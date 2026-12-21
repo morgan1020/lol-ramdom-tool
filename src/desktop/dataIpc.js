@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { statsBackupFilename } from '../domain/statsBackup.js';
 
-export function registerDataIpc({ ipcMain, store, isSender, getWindow, dialog, shell }) {
+export function registerDataIpc({ ipcMain, store, isSender, getWindow, dialog, shell, getBoard, preparePreferences, onGroupChange }) {
   const register = (channel, operation) => ipcMain.handle(channel, async (event, ...args) => {
     if (!isSender(event)) return { ok: false, message: '不允許的資料操作來源' };
     try { return { ok: true, value: await operation(...args) }; }
@@ -12,9 +12,17 @@ export function registerDataIpc({ ipcMain, store, isSender, getWindow, dialog, s
       return { ok: false, message: typeof error?.message === 'string' && !/https?:\/\//i.test(error.message) ? error.message : '資料操作失敗，請稍後再試' };
     }
   });
-  register('data:initialize', (legacy) => store.initialize(legacy));
+  register('data:initialize', async legacy => {
+    const result = await store.initialize(legacy);
+    if (getBoard) result.data.board = getBoard();
+    return result;
+  });
   register('data:save-stats', (stats) => store.saveStats(stats));
-  register('data:save-preferences', (patch) => store.savePreferences(patch));
+  register('data:save-preferences', async patch => {
+    const saved = await store.savePreferences(preparePreferences ? await preparePreferences(patch) : patch);
+    if (patch?.groupSync !== undefined) onGroupChange?.();
+    return saved;
+  });
   register('data:discord-change', (action, payload) => store.changeDiscord(action, payload));
   register('data:discord-send', (results, destinationId) => store.sendDraw(results, destinationId));
   register('data:import-stats', (text, mode) => store.importStats(text, mode));

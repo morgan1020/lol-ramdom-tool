@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { trustedEndpoint } from '../domain/roomFlow.js';
 
 export function useAutoJoin({ sync, prefs, lobby, paused }) {
   const api = window.lolDesktop?.syncRoom;
-  const allowed = api && prefs.autoJoin && prefs.follow && sync.trustAvailable && !lobby.error &&
+  const allowed = !prefs.groupSync && api && prefs.autoJoin && prefs.follow && sync.trustAvailable && !lobby.error &&
     !paused && !sync.initializing;
   const url = allowed && trustedEndpoint(lobby.team, sync.trustedPeers);
   const searching = url && sync.connection === 'disconnected' && !sync.room && !sync.busy;
@@ -33,45 +33,29 @@ export function useAutoJoin({ sync, prefs, lobby, paused }) {
 }
 
 export function useRoomApplication(sync, view) {
-  const { self, connected, result } = view;
-  const key = result && sync.localSession ? sync.localSession + '/' + result.id : null;
-  const reported = self && sync.room?.applyStatus?.[self.id];
-  const handled = useRef(null);
-  const latest = useRef(null);
-  latest.current = key;
-  const [working, setWorking] = useState(false);
-  const [receipt, setReceipt] = useState(null);
-
-  // Retrying a receipt never writes to the game or repeats a draw.
-  const report = useCallback(async (status, error) => {
-    if (latest.current !== key) return;
-    setReceipt({ key, status, error });
-    let reply;
-    try {
-      reply = await window.lolDesktop.syncRoom.command({ type: 'report-apply', resultId: result.id, status });
-    } catch { /* A failed IPC must also leave the retry available. */ }
-    if (latest.current === key && !reply?.ok) setReceipt({ key, status, error, reportFailed: true });
-  }, [key, result?.id]);
-
+  const api = window.lolDesktop;
+  const [background, update] = useState({});
   useEffect(() => {
-    if (!key || !connected || working || reported || key === handled.current) return;
-    if (sync.autoApply && result.id !== sync.authorizedResultId) return;
-    handled.current = key;
-    const api = window.lolDesktop;
-    if (!sync.autoApply) {
-      void report('manual');
-      return;
-    }
-    setWorking(true);
-    void api.applyRoles(result.results, self.name, result.id).then(reply => {
-      if (!reply.ok) throw new Error(reply.message);
-      void report('applied');
-    }).catch(error => { void report('failed', error.message || '套用失敗，請在 LoL 確認自己的分路。'); })
-      .finally(() => setWorking(false));
-  }, [key, result, connected, working, self?.name, sync.autoApply, sync.authorizedResultId, reported, report]);
-  const local = key && receipt?.key === key ? receipt : null;
+    // A live event can arrive before the initial IPC snapshot resolves.
+    let acceptSnapshot = true;
+    const unsubscribe = api.subscribe('background', value => {
+      acceptSnapshot = false;
+      update(value);
+    });
+    void api.background().then(value => {
+      if (acceptSnapshot) update(value);
+    }).catch(() => {
+      if (acceptSnapshot) update({ problem: '無法讀取背景同步狀態。' });
+    });
+    return () => { acceptSnapshot = false; unsubscribe(); };
+  }, [api]);
+
+  const { self, result } = view;
+  const { receipt } = background;
+  const current = receipt && receipt.id === result?.id && receipt.localSession === sync.localSession ? receipt : {};
+  const reported = self && sync.room?.applyStatus?.[self.id];
   return {
-    working, ...local,
-    retryStatus: local?.reportFailed && !reported ? () => report(local.status, local.error) : null
+    ...current, background,
+    retryStatus: current.reportFailed && !reported ? () => api.background('retry') : null
   };
 }

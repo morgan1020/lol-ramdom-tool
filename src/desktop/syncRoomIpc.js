@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { discoverSyncRoom, SyncRoomClient, validateSyncRoomUrl } from './syncRoomClient.js';
-import { createRoomTrust, RoomTrustError } from './roomTrust.js';
+import { createHash } from 'node:crypto';
+import { groupKey, createRoomTrust, RoomTrustError } from './roomTrust.js';
 import { applyStatuses } from '../domain/syncRoom.js';
 
 class StaleConsentError extends Error {}
@@ -18,7 +19,7 @@ function defaultServiceUrl() {
 }
 
 // Keep network sessions in the main process. The renderer only receives public room state.
-export function registerSyncRoomIpc({ ipcMain, isSender, getWindow, directory, encryption, getLobby, diagnose = () => {},
+export function registerSyncRoomIpc({ ipcMain, isSender, getWindow, directory, encryption, getLobby, diagnose = () => {}, onState = () => {}, onDraw = () => {},
   discover = discoverSyncRoom, createClient = (options) => new SyncRoomClient(options) }) {
   const configuredUrl = defaultServiceUrl();
   let session;
@@ -29,6 +30,7 @@ export function registerSyncRoomIpc({ ipcMain, isSender, getWindow, directory, e
   let connectionAttempt = 0;
   let connecting;
   let finding;
+  let blockedGroup;
   function cancelDiscovery() {
     const request = finding;
     finding = null;
@@ -49,8 +51,8 @@ export function registerSyncRoomIpc({ ipcMain, isSender, getWindow, directory, e
     consentEpoch += 1;
   }
 
-  // A renderer restart discards its local "already attempted" flag. Keep
-  // the session but never replay that round's write on the replacement UI.
+  // Consume write authorization in the process that owns the session.
+  // Rebuilding the UI does not grant or revoke permission.
   function skipCurrentResult() {
     if (!session) return;
     session.afterVersion = Math.max(session.afterVersion, client.getState().room?.resultVersion ?? 0);
@@ -60,6 +62,7 @@ export function registerSyncRoomIpc({ ipcMain, isSender, getWindow, directory, e
   function inspect(state) {
     const { room, memberId, serviceUrl, connection } = state;
     const member = room?.members?.find(entry => entry.id === memberId);
+    if (session?.group && member?.approved && room.protocol === 2) session.action = memberId === room.hostId ? 'create' : 'join';
     const localIsHost = session?.action === 'create';
     const host = room?.members?.find(entry => entry.id === room.hostId);
     const current = connection === 'connected' && session && memberId === session.memberId &&
@@ -67,7 +70,8 @@ export function registerSyncRoomIpc({ ipcMain, isSender, getWindow, directory, e
       member?.approved && member.connected && member.name === session.name && (memberId === room.hostId) === localIsHost &&
       (!session.deviceId || member.deviceId === session.deviceId) &&
       (!session.automatic || (session.automatic.deviceId === host?.deviceId && session.automatic.name === host.name));
-    const key = current ? JSON.stringify([
+    const verified = !session?.group || localIsHost || (host && trust.trustedHost(session, host));
+    const key = current && verified ? JSON.stringify([
       room.hostId,
       room.members.map(entry => [entry.id, entry.name, Boolean(entry.manual), entry.approved, entry.connected]).sort(),
       room.drawMode, Object.entries(room.preferences ?? {}).sort()
@@ -98,6 +102,8 @@ export function registerSyncRoomIpc({ ipcMain, isSender, getWindow, directory, e
     const result = authorizedResult(state);
     return {
       ...trust.visibleState(state),
+      ...(session?.group ? { fingerprint: createHash('sha256').update(session.deviceId).digest('hex').slice(0, 12),
+        groupVerified: Boolean(contextKey), groupMode: true } : {}),
       ...(configuredUrl ? { defaultServiceUrl: configuredUrl } : {}),
       ...(session?.action === 'create' ? { localIsHost: true } : {}),
       ...(contextKey ? { consentContext: contextVersion } : {}),
@@ -124,12 +130,16 @@ export function registerSyncRoomIpc({ ipcMain, isSender, getWindow, directory, e
       revokeConsent();
     }
     const snapshot = publicState(state);
+    if (state.connection === 'disconnected' || !session || (state.room?.resultVersion ?? 0) > session.afterVersion) onState(snapshot);
     const window = getWindow();
     if (window && !window.isDestroyed()) window.webContents.send('sync-room:state', snapshot);
     trust.observe(session, state);
   };
   const client = createClient({ onState: publish, canResume: getLobby ? trust.canResume : undefined,
-    onRemoved: () => trust.pause(session, true) });
+    onRemoved: () => {
+      if (session?.group) blockedGroup = session.group;
+      trust.pause(session, true);
+    } });
   const register = (channel, operation) => ipcMain.handle(channel, async (event, payload) => {
     if (!isSender(event)) return { ok: false, message: '不允許的房間操作來源' };
     const eventName = channel === 'sync-room:connect' ? 'connect' : channel === 'sync-room:disconnect' ? 'disconnect'
@@ -187,14 +197,15 @@ export function registerSyncRoomIpc({ ipcMain, isSender, getWindow, directory, e
     session = null;
     revokeConsent();
     try {
-      const { device, identity } = await trust.prepare(payload, automatic);
+      const { device, identity, players } = await trust.prepare(payload, automatic);
+      if (payload.group && !device) throw new RoomTrustError('無法驗證裝置');
       if (attempt !== connectionAttempt) return false;
-      await client.connect({ url: payload.url, action: payload.action, roomId: payload.roomId, name: payload.name,
+      await client.connect({ ...(payload.group ? { group: payload.group } : {}), url: payload.url, action: payload.action, roomId: payload.roomId, name: payload.name,
         ...(device ? { device, expectedHost } : {}), ...(payload.teamKey !== undefined ? { teamKey: payload.teamKey } : {}) });
       if (attempt !== connectionAttempt) return false;
       const state = client.getState();
       if (state.connection !== 'connected' || !state.room) return false;
-      session = { action: payload.action, name: payload.name.trim(), roomId: state.room.roomId,
+      session = { group: payload.group, players, action: payload.action, name: payload.name.trim(), roomId: state.room.roomId,
         memberId: state.memberId, serviceUrl: state.serviceUrl, autoApply: payload.autoApply === true, afterVersion: state.room.resultVersion ?? 0,
         identity, deviceId: device?.key, automatic, checked: new Set(), blocked: new Set(), rememberHost: payload.remember === true };
       publish(state);
@@ -205,6 +216,7 @@ export function registerSyncRoomIpc({ ipcMain, isSender, getWindow, directory, e
   }
   register('sync-room:connect', payload => {
     cancelDiscovery();
+    if (payload?.group !== undefined) throw new Error('invalid');
     return connect(payload);
   });
   async function drawWithConsent(revision, displayedContext) {
@@ -212,6 +224,10 @@ export function registerSyncRoomIpc({ ipcMain, isSender, getWindow, directory, e
     const eligible = contextKey && before.localIsHost;
     // A click must refer to the roster and settings the local App displayed.
     if (!eligible || displayedContext !== contextVersion) throw new StaleConsentError('房間狀態已變更，請重新確認');
+    if (session.group) {
+      await verifyGroup();
+      if (displayedContext !== contextVersion || !contextKey) throw new StaleConsentError('同步狀態已變更');
+    }
     const afterVersion = before.room?.resultVersion;
     revokeConsent();
     const epoch = consentEpoch;
@@ -225,12 +241,31 @@ export function registerSyncRoomIpc({ ipcMain, isSender, getWindow, directory, e
     if (ack?.result && !ack.result.archived &&
       ack.result.version === afterVersion + 1 && JSON.stringify(ack.result) === JSON.stringify(current.room?.result)) {
       consent = JSON.stringify(ack.result);
+      onDraw(ack.result);
     }
     publish(state);
   }
+  async function verifyGroup(requireSame = true) {
+    const active = session;
+    const reply = await getLobby();
+    const players = reply.lobby?.players;
+    const room = client.getState().room;
+    if (!active || active !== session || !reply.ok || groupKey(reply.lobby) !== active.group ||
+      reply.lobby.localPlayerId !== active.identity.localId || !players.some(p => p.id === active.identity.localId && p.name === active.name) ||
+      (requireSame && (room.members.length !== players.length || !players.every(p => room.members.some(m => m.name === p.name))))) {
+      throw new StaleConsentError('大廳已變更，請重新確認名單');
+    }
+    active.players = players;
+    return players;
+  }
   register('sync-room:command', async (payload) => {
     if (!payload || typeof payload !== 'object') throw new Error('invalid');
+    if (session?.group && ['transfer', 'approve', 'draw-settings', 'trust', 'sync-lobby'].includes(payload.type)) {
+      const players = await verifyGroup(payload.type !== 'sync-lobby');
+      if (payload.type === 'sync-lobby') payload = { ...payload, names: players.map(p => p.name) };
+    }
     switch (payload.type) {
+      case 'transfer': return client.command({ type: 'transfer', memberId: payload.memberId, revision: payload.revision });
       case 'approve': {
         const current = session;
         await client.command({ type: 'approve', memberId: payload.memberId });
@@ -251,7 +286,7 @@ export function registerSyncRoomIpc({ ipcMain, isSender, getWindow, directory, e
       case 'forget': {
         if (typeof payload.id !== 'string' || !payload.id) throw new RoomTrustError('找不到這部受信任的裝置。');
         cancelDiscovery();
-        const leaving = session?.automatic?.id === payload.id ? session : null;
+        const leaving = session?.group || session?.automatic?.id === payload.id ? session : null;
         if (leaving) {
           session.autoApply = false;
           revokeConsent();
@@ -304,7 +339,40 @@ export function registerSyncRoomIpc({ ipcMain, isSender, getWindow, directory, e
     await paused;
   });
   return {
-    client, skipCurrentResult,
+    client, skipCurrentResult, configuredUrl,
+    state: () => publicState(client.getState()),
+    groupGuard() {
+      const group = session?.group;
+      return group ? snapshot => groupKey(snapshot) === group : undefined;
+    },
+    get group() { return session?.group; },
+    clearBlockedGroup() { blockedGroup = undefined; },
+    get joining() { return Boolean(connecting || finding); },
+    async groupConnect(url, snapshot, autoApply) {
+      const group = groupKey(snapshot);
+      const own = snapshot.players.find(p => p.id === snapshot.localPlayerId);
+      if (!group || blockedGroup === group || !own || connecting || session || finding) return;
+      const payload = { group, roomId: group.slice(0, 10).toUpperCase(), url, name: own.name, autoApply };
+      const attempt = connectionAttempt;
+      try {
+        if (!await connect({ ...payload, action: 'create' })) return;
+      } catch {
+        if (connectionAttempt !== attempt + 1 || connecting || session) return;
+        return connect({ ...payload, action: 'join' });
+      }
+      const players = await verifyGroup(false);
+      await client.command({ type: 'sync-lobby', names: players.map(p => p.name) });
+    },
+    async depart() {
+      cancelDiscovery();
+      connectionAttempt++;
+      connecting = null;
+      if (session) session.leaving = true;
+      revokeConsent();
+      if (client.getState().connection === 'connected') {
+        try { await client.command({ type: 'leave' }); } catch { client.disconnect(); }
+      } else client.disconnect({ cancelJoin: true });
+    },
     getSessionPlayerId: () => session?.identity?.localId,
     revokeConsent() { connectionAttempt += 1; session = null; revokeConsent(); },
     getAuthorizedResult(resultId, name) {

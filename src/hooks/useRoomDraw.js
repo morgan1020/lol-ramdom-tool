@@ -1,9 +1,10 @@
 import { useRef, useState } from 'react';
 import { changePreference } from '../domain/rosterView.js';
+import { roundId } from '../domain/syncRoom.js';
 import { matchesRoom } from '../domain/roomFlow.js';
 import { LobbyReadError } from './useLobby.js';
 
-export function useRoomDraw({ view, sync, lobby, discord, history, application, prefs }) {
+export function useRoomDraw({ view, sync, lobby, discord, application, prefs }) {
   const { room } = sync;
   const [reading, setReading] = useState(false);
   const [notice, setNotice] = useState('');
@@ -43,12 +44,10 @@ export function useRoomDraw({ view, sync, lobby, discord, history, application, 
       // Only a confirmed host action is recorded and shared. Receiving a replay,
       // a state update, or a teammate's receipt must never trigger either.
       if (state.localSession !== sync.localSession || !result || result.archived ||
-          result.id !== room.roomId + ':' + (room.resultVersion + 1)) {
+          result.id !== roundId(room, room.resultVersion + 1)) {
         setNotice('房間已更新，無法確認這一輪，未記錄或自動分享。');
         return;
       }
-      void history.record(result.results);
-      void discord.syncDraw(result.results, result.id);
     } catch (failure) {
       if (!(failure instanceof LobbyReadError)) setError(failure.message || '無法讀取 LoL 隊伍。');
     } finally {
@@ -58,7 +57,7 @@ export function useRoomDraw({ view, sync, lobby, discord, history, application, 
   }
 
   function designate(name, role) {
-    if (busy || !view.host || !view.connected) return;
+    if (busy || (!view.host && (!room.protocol || name !== view.self?.name)) || !view.connected) return;
     const preferences = changePreference(room.preferences, name, role);
     return sync.command({
       type: 'draw-settings', preferences, revision: room.revision,
@@ -68,8 +67,9 @@ export function useRoomDraw({ view, sync, lobby, discord, history, application, 
 
   async function toggleApply(enabled) {
     if (busy || !sync.localSession) return;
+    if (enabled && !await prefs.confirmApply()) return;
     const ok = await sync.command({ type: 'auto-apply', enabled, localSession: sync.localSession });
-    if (ok) await prefs.changeApply(enabled);
+    if (ok) await prefs.changeApply(enabled, true);
   }
 
   return {

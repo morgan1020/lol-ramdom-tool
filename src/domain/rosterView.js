@@ -14,7 +14,7 @@ export function describeLobby(lobby) {
     throw new Error('無法確認登入帳號或完整 Riot ID，請重新讀取隊伍。');
   }
   const identity = players.map(({ id, name }) => JSON.stringify([id, name])).sort();
-  const key = JSON.stringify([own.id, identity]);
+  const key = JSON.stringify([own.id, identity, lobby.partyId, lobby.queueId, lobby.mapId, lobby.isCustom]);
   return { key, names, players, own, fetchedAt: lobby.fetchedAt };
 }
 

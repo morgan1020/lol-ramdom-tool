@@ -1,3 +1,4 @@
+import { watchClient } from './lcuEvents.js';
 import path from 'node:path';
 import { ClientError, createLobbyProbe } from './lcu.js';
 import { applyCurrentPlayerRoles } from './applyRoles.js';
@@ -15,7 +16,7 @@ export function clientAccess({ projectRoot, isPackaged, argv }) {
   return { production, read, apply: read && (production || argv.includes('--apply-roles')) };
 }
 
-export function createLobbySource(access, fixture) {
+export function createLobbySource(access, fixture, options) {
   if (fixture || !access.read) {
     const read = fixture?.read ?? unavailable;
     return {
@@ -26,14 +27,20 @@ export function createLobbySource(access, fixture) {
         (fixture?.apply ?? unavailable)(results, options.expectedName, options.roomResultId, options.expectedPlayerId, options)
     };
   }
-  const probe = createLobbyProbe();
+  const probe = createLobbyProbe(options);
+  let events;
   return {
     read: async signal => ({ ok: true, lobby: await probe.read(signal) }),
     poll: async signal => {
-      const lobby = await probe.poll(signal);
+      let lobby;
+      try { lobby = await probe.poll(signal, events?.ready()); }
+      finally { if (!signal.aborted) events?.update(probe.active()); }
       return lobby ? { ok: true, lobby } : null;
     },
-    reset: probe.reset,
+    invalidate() { probe.invalidate(); },
+    watch(wake) { events = watchClient(wake, options?.Socket); },
+    interval: () => events?.ready() ? 30100 : 3000,
+    reset() { events?.reset(); probe.reset(); },
     apply: access.apply
       ? async (results, options) => ({ ok: true, applied: await applyCurrentPlayerRoles(results, options) })
       : unavailable
@@ -56,12 +63,15 @@ function hasActiveRoom(room) {
 async function readSafely(operation, signal, trace) {
   try { return await operation(signal); }
   catch (error) {
-    if (error instanceof ClientError) trace.status = error.status;
+    if (error instanceof ClientError) {
+      trace.status = error.status;
+      if (typeof error.phase === 'string') trace.phase = error.phase;
+    }
     return failure(error instanceof ClientError ? error.message : '讀取客戶端失敗，請稍候再試');
   }
 }
 
-export function registerLobbyIpc({ ipcMain, isSender, getWindow, getRoom, source, diagnose = () => {} }) {
+export function registerLobbyIpc({ ipcMain, isSender, getWindow, getRoom, source, diagnose = () => {}, onLobby = () => {}, onFollow = () => {}, persistent = false }) {
   let watching = false;
   let timer;
   let background;
@@ -71,19 +81,27 @@ export function registerLobbyIpc({ ipcMain, isSender, getWindow, getRoom, source
   let applying = false;
   let windowVersion = 0;
 
+  let latest, dirty = false;
+  source.watch?.(() => {
+    if (!watching) return;
+    const pending = dirty;
+    dirty = true;
+    if (!background && !pending) schedule(40);
+  });
   function pause() {
     clearTimeout(timer);
     background?.abort();
     background = null;
   }
-  function schedule(delay = 3000) {
+  function schedule(delay = source.interval?.() ?? 3000) {
     if (!watching || foreground || applying) return;
     clearTimeout(timer);
-    timer = setTimeout(poll, delay);
+    timer = setTimeout(poll, dirty ? 40 : delay);
   }
   async function poll() {
     const window = getWindow();
-    if (!window || window.isDestroyed()) return setFollow(false);
+    if (!persistent && (!window || window.isDestroyed())) return setFollow(false);
+    dirty = false;
     const controller = new AbortController();
     background = controller;
     const started = performance.now();
@@ -91,25 +109,31 @@ export function registerLobbyIpc({ ipcMain, isSender, getWindow, getRoom, source
     const reply = await readSafely(source.poll, controller.signal, trace);
     if (controller.signal.aborted) return;
     background = null;
-    if (window !== getWindow() || window.isDestroyed()) return setFollow(false);
+    if (!persistent && (window !== getWindow() || window.isDestroyed())) return setFollow(false);
+    if (dirty) { previous = undefined; source.invalidate?.(); return schedule(40); }
     failures = reply?.ok === false ? Math.min(4, failures + 1) : 0;
     if (reply) {
-      const key = stateKey(reply);
+      const key = JSON.stringify([stateKey(reply), trace.phase]);
       if (key !== previous) {
         diagnose('follow', reply.ok ? 'ok' : 'failed', { ...trace, size: reply.lobby?.players.length, elapsed: performance.now() - started });
         previous = key;
-        window.webContents.send('lol:lobby-changed', reply);
+        latest = reply;
+        onLobby(reply, trace.phase);
+        const target = getWindow();
+        if (target && !target.isDestroyed()) target.webContents.send('lol:lobby-changed', reply);
       }
     }
-    schedule(failures ? Math.min(30000, 4000 * 2 ** (failures - 1)) : 3000);
+    const interval = source.interval?.() ?? 3000;
+    schedule(interval > 3000 ? interval : failures ? Math.min(30000, 4000 * 2 ** (failures - 1)) : interval);
   }
   function setFollow(enabled) {
     if (typeof enabled !== 'boolean') return failure('無效的隊伍跟隨設定');
     if (enabled !== watching) {
       watching = enabled;
+      dirty = false;
       pause();
       source.reset();
-      previous = undefined;
+      previous = latest = undefined;
       failures = 0;
       if (enabled) schedule(0);
     }
@@ -131,7 +155,13 @@ export function registerLobbyIpc({ ipcMain, isSender, getWindow, getRoom, source
       diagnose('lobby', reply.ok ? 'ok' : 'failed', { ...trace, size: reply.lobby?.players.length, elapsed: performance.now() - started });
       // A failed refresh can temporarily replace the renderer's last good
       // snapshot. Let the identical team through once more on recovery.
-      if (watching && previous !== stateKey(reply)) previous = undefined;
+      if (watching && previous !== JSON.stringify([stateKey(reply), undefined])) {
+        previous = undefined;
+        if (persistent) {
+          latest = reply;
+          onLobby(reply, trace.phase);
+        }
+      }
       schedule();
       return reply;
     });
@@ -177,7 +207,7 @@ export function registerLobbyIpc({ ipcMain, isSender, getWindow, getRoom, source
       const rows = result?.results ?? results;
       trace.size = Array.isArray(rows) ? rows.length : undefined;
       trace.stage = 'validate';
-      return await source.apply(rows, { expectedName, expectedPlayerId, roomResultId, isCurrent,
+      return await source.apply(rows, { expectedName, expectedPlayerId, roomResultId, expectedGroup: inRoom ? room.groupGuard?.() : undefined, isCurrent,
         onStage: stage => { trace.stage = stage; } });
     } catch (error) {
       trace.status = error?.status;
@@ -202,10 +232,15 @@ export function registerLobbyIpc({ ipcMain, isSender, getWindow, getRoom, source
     }
     return reply;
   });
-  register('lol:set-follow', setFollow);
+  register('lol:set-follow', enabled => {
+    const reply = setFollow(enabled);
+    if (reply.ok) onFollow(enabled);
+    return persistent && enabled && latest ? { ...reply, latest } : reply;
+  });
   register('lol:apply-roles', applyRoles);
   return {
-    getLobby,
+    getLobby, setFollow, applyRoles,
+    refresh() { if (watching) { pause(); source.reset(); previous = undefined; schedule(0); } },
     detach() {
       windowVersion += 1;
       setFollow(false);

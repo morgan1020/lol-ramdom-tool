@@ -39,7 +39,8 @@ function AppHeader({ tool, changeTool, open, prefs }) {
 }
 
 export function useDrawSession(initialData) {
-  const [tool, setTool] = useState('roles');
+  const [tool, setTool] = useState(initialData?.board?.tool ?? 'roles');
+  useEffect(() => { if (initialData) window.lolDesktop.saveBoard?.({ tool }); }, [tool, initialData]);
   const [dialog, setDialog] = useState(null);
   const prefs = usePreferences(initialData);
   const history = useDrawHistory();
@@ -52,7 +53,7 @@ export function useDrawSession(initialData) {
 
 export function AppShell({ session, sync, children, shortcuts }) {
   const { tool, setTool, dialog, setDialog, prefs, history, discord, close, initialData } = session;
-  const [visitedChampions, setVisitedChampions] = useState(false);
+  const [visitedChampions, setVisitedChampions] = useState(tool === 'champions');
   useDrawShortcuts(tool === 'roles' && !dialog && shortcuts);
   function changeTool(next) {
     if (next === 'champions') setVisitedChampions(true);
@@ -71,7 +72,7 @@ export function AppShell({ session, sync, children, shortcuts }) {
         {children}
       </div>
       {visitedChampions && <div hidden={tool !== 'champions'}>
-        <Suspense fallback={<p role="status">載入英雄池…</p>}><ChampionDrawPanel /></Suspense>
+        <Suspense fallback={<p role="status">載入英雄池…</p>}><ChampionDrawPanel saved={initialData?.board?.hero} /></Suspense>
       </div>}
     </main>
     <footer className="credits">

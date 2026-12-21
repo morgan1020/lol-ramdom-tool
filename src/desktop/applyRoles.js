@@ -23,13 +23,13 @@ function matchesTeam(snapshot, lobby) {
   if (!Array.isArray(lobby?.members)) return false;
   const members = lobby.members.filter(member => !member?.isBot && !member?.isSpectator);
   const ids = new Set(members.map(memberId));
-  return members.length === snapshot.players.length && snapshot.players.every(player => ids.has(player.id)) &&
+  return (!snapshot.partyId || snapshot.partyId === lobby.partyId) && members.length === snapshot.players.length && snapshot.players.every(player => ids.has(player.id)) &&
     memberId(lobby.localMember) === snapshot.localPlayerId &&
     lobby.gameConfig?.queueId === snapshot.queueId && lobby.gameConfig?.mapId === snapshot.mapId && !lobby.gameConfig?.isCustom;
 }
 
 export async function applyCurrentPlayerRoles(results, {
-  discover = discoverConnection, request = requestClient, expectedName, expectedPlayerId, isCurrent = () => true, onStage = () => {}
+  discover = discoverConnection, request = requestClient, expectedName, expectedPlayerId, expectedGroup, isCurrent = () => true, onStage = () => {}
 } = {}) {
   onStage('validate');
   validateResults(results);
@@ -38,6 +38,7 @@ export async function applyCurrentPlayerRoles(results, {
   const read = (endpoint) => request(connection, endpoint);
   onStage('lobby');
   const snapshot = await readLobby({ discover: async () => connection, request });
+  if (expectedGroup && !expectedGroup(snapshot)) throw new ClientError('同步大廳已變更，未更改分路');
   if (snapshot.isCustom) throw new ClientError('自訂房間不支援排隊分路偏好，未更改客戶端');
   onStage('account');
   const current = await read('/lol-summoner/v1/current-summoner');
@@ -58,7 +59,7 @@ export async function applyCurrentPlayerRoles(results, {
   if (lobby.gameConfig?.mapId !== 11) throw new ClientError('目前模式不支援召喚峽谷分路偏好，未更改客戶端');
   onStage('preferences');
   const firstPreference = clientRoles[ownResult.main];
-  const preferences = { firstPreference };
+  const preferences = { firstPreference, secondPreference: 'UNSELECTED' };
   if (snapshot.players.length < 5) {
     const second = ownResult.secondary ? clientRoles[ownResult.secondary] : lobby.localMember.secondPositionPreference;
     if (!validPreferences.includes(second) || firstPreference === second) {
@@ -67,7 +68,7 @@ export async function applyCurrentPlayerRoles(results, {
     preferences.secondPreference = second;
   }
   const matchesPreferences = member => member.firstPositionPreference === firstPreference &&
-    (!Object.hasOwn(preferences, 'secondPreference') || member.secondPositionPreference === preferences.secondPreference);
+    member.secondPositionPreference === preferences.secondPreference;
   onStage('phase');
   if (await read('/lol-gameflow/v1/gameflow-phase') !== 'Lobby') throw new ClientError('已離開組隊大廳，未更改客戶端');
   onStage('consent');

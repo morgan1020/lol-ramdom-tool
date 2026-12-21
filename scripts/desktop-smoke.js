@@ -32,8 +32,7 @@ async function restorePreferences() {
   const actual = { firstPreference: current.firstPositionPreference, secondPreference: current.secondPositionPreference };
   if (JSON.stringify(actual) === JSON.stringify(baseline.preferences)) return;
   if (!writtenPreferences || JSON.stringify(actual) !== JSON.stringify(writtenPreferences)) throw new Error('Preferences changed independently; refusing to overwrite them');
-  const body = baseline.fullTeam ? { firstPreference: baseline.preferences.firstPreference } : baseline.preferences;
-  await requestClient(baseline.connection, preferenceEndpoint, { method: 'PUT', body });
+  await requestClient(baseline.connection, preferenceEndpoint, { method: 'PUT', body: baseline.preferences });
   const restored = await requestClient(baseline.connection, '/lol-lobby/v2/lobby');
   if (restored.localMember.firstPositionPreference !== baseline.preferences.firstPreference || restored.localMember.secondPositionPreference !== baseline.preferences.secondPreference) throw new Error('Preference restore verification failed');
   console.log('Original client preferences restored and verified');
@@ -58,7 +57,7 @@ try {
     const preferences = { firstPreference: lobby.localMember.firstPositionPreference, secondPreference: lobby.localMember.secondPositionPreference };
     const restorable = ['TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'UTILITY', 'FILL', 'UNSELECTED'];
     if (!own.puuid || own.puuid !== lobby.localMember.puuid || !restorable.includes(preferences.firstPreference) ||
-      (!fullTeam && !restorable.includes(preferences.secondPreference))) throw new Error('Cannot safely restore the current account or preferences');
+      !restorable.includes(preferences.secondPreference)) throw new Error('Cannot safely restore the current account or preferences');
     baseline = { connection, fullTeam, id: own.puuid, name: own.gameName + '#' + own.tagLine, queueId: lobby.gameConfig.queueId, preferences };
     await writeFile(path.join(output, 'original-preferences.json'), JSON.stringify({ firstPreference: baseline.preferences.firstPreference, secondPreference: baseline.preferences.secondPreference }, null, 2));
   }
@@ -124,7 +123,7 @@ try {
   })()`);
   if (liveApply && check.drawn) {
     const roles = { 上路: 'TOP', 打野: 'JUNGLE', 中路: 'MIDDLE', 下路: 'BOTTOM', 輔助: 'UTILITY' };
-    writtenPreferences = { firstPreference: roles[check.ownDraw[0]], secondPreference: roles[check.ownDraw[1]] || baseline.preferences.secondPreference };
+    writtenPreferences = { firstPreference: roles[check.ownDraw[0]], secondPreference: baseline.fullTeam ? 'UNSELECTED' : roles[check.ownDraw[1]] || baseline.preferences.secondPreference };
     const actual = await requestClient(baseline.connection, '/lol-lobby/v2/lobby');
     check.appliedPreferences = writtenPreferences;
     if (!check.applySucceeded) throw new Error(check.appliedMessage || 'Auto-apply did not succeed');

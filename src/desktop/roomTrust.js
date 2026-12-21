@@ -6,6 +6,11 @@ import { validateRiotId } from '../domain/syncRoom.js';
 import { RoomTrustStore } from './roomTrustStore.js';
 
 const digest = text => createHash('sha256').update(text).digest('hex');
+export function groupKey(lobby) {
+  // Routing hint only. Admission still needs signed devices and explicit pairing.
+  if (typeof lobby?.partyId !== 'string' || !/^[a-z0-9_-]{16,128}$/i.test(lobby.partyId) || /^0*$/.test(lobby.partyId.replaceAll('-', ''))) return null;
+  return digest(JSON.stringify(['group-v2', lobby.partyId, lobby.queueId, lobby.mapId, lobby.isCustom]));
+}
 const teamOf = players => teamKey(players.map(player => player.name), digest);
 const roomKey = ({ serviceUrl, roomId }) => JSON.stringify([serviceUrl, roomId]);
 const sameNames = (players, names) => Array.isArray(names) && players.length === names.length &&
@@ -30,7 +35,7 @@ export function createRoomTrust({ directory, encryption, getLobby, discover, get
       new Set(players.map(p => p.id)).size !== players.length || new Set(players.map(p => p.name.toLowerCase())).size !== players.length) {
       throw new RoomTrustError('無法確認目前隊伍或登入帳號，請重新讀取大廳。');
     }
-    return { players, self };
+    return { players, self, snapshot: reply.lobby };
   }
 
   function isCurrent(session, lobby, members) {
@@ -60,7 +65,8 @@ export function createRoomTrust({ directory, encryption, getLobby, discover, get
     const { room } = state;
     const info = fields(getSession(), room);
     if (!room?.members) return { ...state, ...info };
-    const hideKeys = ({ deviceId, joinedTeam, ...entry }) => entry;
+    const hideKeys = ({ deviceId, joinedTeam, ...entry }) => room.protocol && deviceId
+      ? { ...entry, fingerprint: digest(deviceId).slice(0, 12) } : entry;
     return { ...state, ...info, room: { ...room, members: room.members.map(hideKeys),
       ...(room.pendingMembers ? { pendingMembers: room.pendingMembers.map(hideKeys) } : {}) } };
   }
@@ -70,7 +76,8 @@ export function createRoomTrust({ directory, encryption, getLobby, discover, get
     await store?.ready;
     if (!getLobby) return {};
     const serviceUrl = validateRoomServiceUrl(payload.url);
-    const { self, players } = await currentLobby();
+    const { self, players, snapshot } = await currentLobby();
+    if (payload.group && payload.group !== groupKey(snapshot)) throw new RoomTrustError('同步大廳已變更');
     if (self.name !== payload.name) throw new RoomTrustError('登入帳號已變更，請重新確認。');
     if (payload.teamKey !== undefined && teamOf(players) !== payload.teamKey) throw new RoomTrustError('隊伍已變更，請重新找房。');
     const identity = { serviceUrl, localId: self.id, localName: self.name };
@@ -83,7 +90,7 @@ export function createRoomTrust({ directory, encryption, getLobby, discover, get
       peer.id === automatic.id && peer.canAutoJoin && players.some(player => samePlayer(peer, player)))) {
       throw new RoomTrustError('隊伍或信任設定已變更，已暫停自動加入。');
     }
-    try { return { identity, device: await store.device(identity) }; }
+    try { return { identity, players, device: await store.device(identity) }; }
     catch (failure) {
       if (automatic) throw failure;
       return { identity };
@@ -122,7 +129,7 @@ export function createRoomTrust({ directory, encryption, getLobby, discover, get
     const { room, connection } = getState();
     const member = room?.members?.find(entry => entry.id === memberId);
     const self = room?.members?.find(entry => entry.id === session.memberId);
-    if (version !== changes || !isCurrent(session, lobby, room?.members) || connection !== 'connected' || !room?.lobbySynced ||
+    if ((session.group && groupKey(lobby.snapshot) !== session.group) || version !== changes || !isCurrent(session, lobby, room?.members) || connection !== 'connected' || !room?.lobbySynced ||
       !self?.approved || !self.connected || self.deviceId !== session.deviceId || self.name !== session.name ||
       !member?.approved || !member.connected || !member.deviceId || member === self ||
       (asHost ? self.id !== room.hostId : member.id !== room.hostId)) {
@@ -150,7 +157,7 @@ export function createRoomTrust({ directory, encryption, getLobby, discover, get
     const target = room?.pendingMembers?.find(entry => entry.id === memberId);
     if (!target?.connected || session.blocked.has(target.deviceId) || version !== changes ||
       !isCurrent(session, lobby, room.members) || connection !== 'connected' ||
-      session.memberId !== room.hostId || target.joinedTeam !== teamOf(lobby.players)) return;
+      session.memberId !== room.hostId || (session.group ? groupKey(lobby.snapshot) !== session.group : target.joinedTeam !== teamOf(lobby.players))) return;
     const peer = store.peers(session.identity).find(peer => peer.canApprove && sameDevice(peer, target));
     if (peer && lobby.players.some(player => samePlayer(peer, player))) {
       await command({ type: 'approve', memberId, revision: room.revision });
@@ -169,7 +176,7 @@ export function createRoomTrust({ directory, encryption, getLobby, discover, get
     }
     const peers = store.peers(session.identity);
     for (const target of room.pendingMembers ?? []) {
-      if (!target.connected || !target.joinedTeam || session.checked.has(target.id) || session.blocked.has(target.deviceId) ||
+      if (!target.connected || (!session.group && !target.joinedTeam) || session.checked.has(target.id) || session.blocked.has(target.deviceId) ||
         !peers.some(peer => peer.canApprove && sameDevice(peer, target))) continue;
       // Only one attempt per application. A failed check leaves the manual
       // approval controls in place without repeatedly polling the game.
@@ -183,13 +190,13 @@ export function createRoomTrust({ directory, encryption, getLobby, discover, get
     const session = getSession();
     if (!session?.identity) return false;
     const lobby = await currentLobby();
-    if (!isCurrent(session, lobby, getState().room?.members)) return false;
+    if ((session.group && groupKey(lobby.snapshot) !== session.group) || !isCurrent(session, lobby, getState().room?.members)) return false;
     return !session.automatic || store.peers(session.identity).some(peer => peer.id === session.automatic.id &&
       peer.canAutoJoin && lobby.players.some(player => samePlayer(peer, player)));
   }
 
   function pause(session, persist = false) {
-    if (!session || session.action !== 'join') return;
+    if (!session || session.group || session.action !== 'join') return;
     const key = digest(roomKey(session));
     paused.add(key);
     if (paused.size > 128) paused.delete(paused.values().next().value);
@@ -204,5 +211,9 @@ export function createRoomTrust({ directory, encryption, getLobby, discover, get
     finally { refresh(); }
   }
 
-  return { ready: store?.ready, visibleState, prepare, find, remember, rememberApproved, observe, canResume, pause, forget };
+  function trustedHost(session, host) {
+    return store?.peers(session.identity).some(peer => peer.canAutoJoin && sameDevice(peer, host) &&
+      session.players.some(player => samePlayer(peer, player)));
+  }
+  return { trustedHost, ready: store?.ready, visibleState, prepare, find, remember, rememberApproved, observe, canResume, pause, forget };
 }

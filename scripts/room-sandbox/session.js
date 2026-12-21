@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { createSyncRoomServer } from '../../server/syncRoomServer.js';
-import { startParticipant } from '../room-participant.js';
+import { startParticipant, setApply } from '../room-participant.js';
 import { randomBytes } from 'node:crypto';
 import { sandboxSeats, seats } from './seats.js';
 
@@ -65,15 +65,13 @@ export class Sandbox {
     this.apps.set(id, client);
     try {
       await client.ready;
-      await client.run(async ({ $, wait, click }, host, auto) => {
-        click('好友同步');
-        const toggle = () => $('.sync-connect-dialog [aria-label="自動套用我的分路"]');
-        await wait(() => toggle() && !toggle().disabled);
-        if (toggle().getAttribute('aria-checked') !== String(auto)) toggle().click();
-        await wait(() => !toggle().disabled && toggle().getAttribute('aria-checked') === String(auto));
+      await client.run(({ click }) => click('好友同步'));
+      await setApply(client, id < 2, false);
+      await client.run(async ({ $, wait, click }, host) => {
+        $('.sync-connect-dialog .manual-pairing').open = true;
         click(host ? '建立房間' : '加入目前隊伍');
         await wait(() => $('.sync-room-panel'), '無法進入房間，請先確認名單', 12000);
-      }, id === 0, id < 2);
+      }, id === 0);
       const host = this.apps.get(0);
       if (id) {
         await host.run(async ({ button, click, wait }, label) => {
@@ -213,12 +211,7 @@ export class Sandbox {
     }
     if (action === 'auto') {
       const enabled = !(await peer.state()).autoApply;
-      await peer.run(async ({ $, wait }, value) => {
-        const toggle = () => $('.sync-room-panel [aria-label="自動套用我的分路"]');
-        await wait(() => toggle() && !toggle().disabled);
-        toggle().click();
-        await wait(() => toggle().getAttribute('aria-checked') === String(value));
-      }, enabled);
+      await setApply(peer, enabled);
       return name(id) + (enabled ? ' 下輪自動換路' : ' 下輪手動換路');
     }
     throw new Error('不支援的操作');

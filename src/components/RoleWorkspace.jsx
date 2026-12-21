@@ -26,7 +26,7 @@ function Lane({ role, secondary = false, fixed }) {
   </span>;
 }
 
-export function RoleResultCards({ players, result, preferences, localPlayerId, busy, designate, playerAction, playerStatus }) {
+export function RoleResultCards({ players, result, preferences, localPlayerId, busy, designate, ownOnly, playerAction, playerStatus }) {
   const labels = createPlayerLabels(players.map(player => player.name));
   const byName = new Map(result?.results.map(item => [item.name, item]));
   const order = player => positions.indexOf(byName.get(player.name)?.main);
@@ -63,7 +63,7 @@ export function RoleResultCards({ players, result, preferences, localPlayerId, b
               </span>}
           </div>
           {status && <div className="player-status">{status}</div>}
-          {designate && <CardRolePicker player={player} players={players} labels={labels} preferences={preferences}
+          {designate && (!ownOnly || player.id === localPlayerId) && <CardRolePicker player={player} players={players} labels={labels} preferences={preferences}
             disabled={busy} onChange={role => designate(player.name, role)} />}
         </article>;
       })}

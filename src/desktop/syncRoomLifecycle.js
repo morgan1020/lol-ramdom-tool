@@ -1,38 +1,24 @@
-// A normal window close is an explicit departure, unlike a recoverable socket drop.
-export function bindSyncRoomWindowLifecycle(window, client, { timeoutMs = 1000 } = {}) {
-  let closing = false;
-  let finished = false;
-  let timer;
-  const disconnect = () => {
-    try { client?.disconnect(); } catch { /* Closing must not be blocked by cleanup. */ }
-  };
-  const finish = () => {
-    if (finished) return;
-    finished = true;
-    clearTimeout(timer);
-    disconnect();
-    if (!window.isDestroyed()) window.destroy();
-  };
-  window.on('close', (event) => {
-    if (finished || window.isDestroyed()) return;
-    if (closing) { event.preventDefault(); return; }
-    let connected = false;
-    try { connected = client?.getState().connection === 'connected'; } catch { /* Close normally. */ }
-    if (!connected) {
-      finished = true;
-      disconnect();
-      return;
-    }
+// Closing a renderer leaves the room running. Only app shutdown releases it.
+export function bindAppShutdown({ app, background, windowTray, lobby, syncRoom, store, timeoutMs = 3000 }) {
+  let exiting = false;
+  app.on('before-quit', event => {
     event.preventDefault();
-    closing = true;
-    timer = setTimeout(finish, Math.min(1000, Math.max(0, timeoutMs)));
-    // Promise wrapping also handles a synchronous command validation error.
-    void Promise.resolve().then(() => client.command({ type: 'leave' })).then(finish, finish);
+    if (exiting) return;
+    exiting = true;
+    background.stop();
+    windowTray.dispose();
+    lobby.detach();
+
+    let finished = false;
+    function finish() {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      try { syncRoom.client.disconnect(); }
+      finally { app.exit(0); }
+    }
+    const timer = setTimeout(finish, timeoutMs);
+    void Promise.allSettled([Promise.resolve().then(() => syncRoom.depart()), store.queue]).then(finish);
   });
-  window.on('closed', () => {
-    clearTimeout(timer);
-    if (finished) return;
-    finished = true;
-    disconnect();
-  });
+  return { get exiting() { return exiting; } };
 }

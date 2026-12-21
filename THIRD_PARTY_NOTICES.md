@@ -43,7 +43,7 @@ CSS 使用裝置上已安裝的字型與系統替代字型。Segoe UI、Microsof
 | Vite | 7.3.7 | MIT；[Vite](https://github.com/vitejs/vite)；建置工具 |
 | @vitejs/plugin-react | 5.2.0 | MIT；[Vite React plugin](https://github.com/vitejs/vite-plugin-react)；建置工具 |
 | electron-builder | 26.18.0 | MIT；[electron-builder](https://github.com/electron-userland/electron-builder)；打包工具，其 NSIS 等工具及其他相依元件各有自己的條款 |
-| ws | 8.22.2 | MIT；[ws](https://github.com/websockets/ws)；本機多人房間原型服務與整合測試使用，不隨桌面 App 打包；完整授權見安裝套件的 `LICENSE` |
+| ws | 8.22.2 | MIT；[ws](https://github.com/websockets/ws)；桌面 LCU 事件監聽、本機多人同步服務與整合測試使用，隨桌面 App 打包；完整授權見安裝套件的 `LICENSE` |
 | Wrangler | 4.160.0 | MIT 或 Apache-2.0；[Cloudflare Workers SDK](https://github.com/cloudflare/workers-sdk)；雲端服務建置與部署工具，不隨桌面 App 打包 |
 | Miniflare | 5.20261110.0-beta | MIT；[Cloudflare Miniflare](https://github.com/cloudflare/workers-sdk/tree/main/packages/miniflare)；與本次 Wrangler 相容的本機測試 runtime，不隨桌面 App 打包 |
 | workerd | 1.20261110.1 | Apache-2.0；[Cloudflare workerd](https://github.com/cloudflare/workerd)；Miniflare 使用的 Workers runtime，不隨桌面 App 打包 |

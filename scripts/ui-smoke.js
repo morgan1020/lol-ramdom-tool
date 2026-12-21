@@ -224,6 +224,8 @@ async function applyAndRecover({ run, capture }) {
     press('Escape');
     await wait(() => !other.isConnected);
     click('自動套用我的分路');
+    await wait(() => button('確認啟用'));
+    click('確認啟用');
     await wait(() => button('自動套用我的分路').getAttribute('aria-checked') === 'true');
     await draw(5);
     await wait(() => $('[data-notice-id="apply-roles"]')?.textContent.includes('抽籤結果已保留'));
@@ -417,17 +419,47 @@ async function desktopChecks(win, driver) {
   await run(async ({ $, click, wait, button }) => {
     click('設定');
     await wait(() => $('dialog[open]'));
-    click('好友同步', $('dialog[open]'));
+    click('一般', $('dialog[open]'));
     await wait(() => button('縮至系統匣'));
-    click('縮至系統匣');
-    await wait(() => !$('dialog[open]'));
   });
-  assert.ok(!win.isVisible(), '無法縮至系統匣');
+  await run(async ({ openMenu }) => openMenu('#settings-panel [role=combobox]').then(() => true));
+  await driver.capture('close-options.png');
+  await driver.key('Escape');
+  await run(async ({ $, select, check }) => {
+    const picker = '#settings-panel [role=combobox]';
+    await select(picker, 'quit');
+    check($('.app-select[data-value=quit]'), '未變更關閉偏好');
+    await select(picker, 'ask');
+  });
+  win.close();
+  await run(async ({ $, wait }) => wait(() => $('.close-window-dialog[open]')));
+  await driver.key('Escape');
+  await run(async ({ $, wait, click }) => {
+    await wait(() => !$('.close-window-dialog') && $('.settings-dialog[open]'));
+    click('完成', $('.settings-dialog'));
+  });
+  win.close();
+  await run(async ({ $, wait }) => wait(() => $('.close-window-dialog[open]')));
+  await driver.capture('close-window.png');
+  await run(({ $, click }) => {
+    $('.close-window-dialog input').click();
+    setTimeout(() => click('縮小到系統匣'), 50);
+  });
+  await once(win, 'closed');
+  assert.ok(win.isDestroyed(), '未釋放視窗');
   app.emit('second-instance');
-  assert.ok(win.isVisible(), '系統匣還原失敗');
+  const restored = BrowserWindow.getAllWindows()[0];
+  await once(restored.webContents, 'did-finish-load');
+  await uiDriver(restored, output).run(async ({ $, wait }) => wait(() => $('.receipt.applied'), '還原後未保留套用結果'));
+  await uiDriver(restored, output).run(async ({ $, wait, click }) => {
+    click('設定');
+    await wait(() => $('#settings-general'));
+    $('#settings-general').click();
+    await wait(() => $('#settings-panel .app-select[data-value=tray]'), '未記住縮小到系統匣');
+  });
   assert.deepEqual(errors, []);
   return {
-    layouts, autoFollow: true, manualRoster: true, independentReceipts: true, completeIdsInNativePayload: true,
+    closeDialog: true, closePreferences: true, layouts, autoFollow: true, manualRoster: true, independentReceipts: true, completeIdsInNativePayload: true,
     changedRosterRequiresConfirmation: true, applyFailurePreservesResult: true,
     readFailurePreservesResult: true, offlineRecovery: true, trayRestores: true, settingsCrud: true,
     championDraw: true, offlineChampionRedraw: true, clipboardRetry: true,

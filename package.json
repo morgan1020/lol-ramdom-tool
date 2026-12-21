@@ -1,6 +1,6 @@
 {
   "name": "lol-random-tool",
-  "version": "1.5.0-beta.4",
+  "version": "1.6.0-beta.1",
   "license": "MIT",
   "description": "LOL role drawing tool for Web and Windows desktop",
   "type": "module",
@@ -25,19 +25,21 @@
     "room:demo": "npm run build && node scripts/sync-room-demo.mjs",
     "room:sandbox": "npm run build && electron scripts/room-sandbox/main.js",
     "room:ui-smoke": "npm run build && electron scripts/sync-room-ui-smoke.js",
-    "room:test": "node --test tests/syncRoom.test.js tests/syncRoomServer.test.js tests/syncRoomClient.test.js tests/syncRoomIpc.test.js tests/syncRoomLifecycle.test.js tests/syncRoomTrust.test.js tests/roomFlow.test.js tests/roomInvitation.test.js",
+    "room:test": "node --test tests/syncRoom.test.js tests/syncRoomServer.test.js tests/syncRoomClient.test.js tests/syncRoomIpc.test.js tests/syncRoomLifecycle.test.js tests/windowTray.test.js tests/groupV2.test.js tests/syncRoomTrust.test.js tests/roomFlow.test.js tests/roomInvitation.test.js",
     "test": "node --test",
     "update:champions": "node scripts/update-champions.mjs",
     "update:champion-positions": "npm run update:champions && node scripts/update-champion-positions.mjs",
     "update:data": "npm run update:champion-positions",
-    "desktop:installer": "npm run build && electron-builder --win nsis --x64"
+    "desktop:installer": "npm run build && electron-builder --win nsis --x64",
+    "v2:preview": "npm run build && electron-builder --win portable --x64 --publish never --config.electronDist=node_modules/electron/dist --config.directories.output=release/v2/preview --config.appId=tw.lolrandom.desktop.preview.v2 --config.productName=LOL-Draw-v2-Preview --config.extraMetadata.name=lol-draw-v2-preview --config.extraMetadata.productName=LOL-Draw-v2-Preview --config.portable.artifactName=LOL-Draw-v2-Preview-x64.exe"
   },
   "engines": {
     "node": ">=22.12.0"
   },
   "dependencies": {
     "react": "^19.2.3",
-    "react-dom": "^19.2.3"
+    "react-dom": "^19.2.3",
+    "ws": "^8.22.2"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^5.2.0",
@@ -45,8 +47,7 @@
     "electron-builder": "26.18.0",
     "miniflare": "^5.20261110.0-beta",
     "vite": "^7.3.7",
-    "wrangler": "^4.160.0",
-    "ws": "^8.22.2"
+    "wrangler": "^4.160.0"
   },
   "build": {
     "appId": "tw.lolrandom.desktop",
@@ -85,7 +86,7 @@
       "runAfterFinish": false,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "英雄聯盟抽籤工具",
+      "shortcutName": "\u82f1\u96c4\u806f\u76df\u62bd\u7c64\u5de5\u5177",
       "artifactName": "LOL-Random-Tool-${version}-Windows-Setup.${ext}",
       "installerLanguages": [
         "zh_TW",

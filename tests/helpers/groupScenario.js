@@ -1,0 +1,45 @@
+import { randomUUID } from 'node:crypto';
+import assert from 'node:assert/strict';
+import { trustFixture, waitUntil } from './roomTrustFixture.js';
+
+export async function groupScenario(t, url) {
+  const { launch, names } = trustFixture(t, url);
+  const [a, b, c] = await Promise.all([0, 1, 2].map(i => launch(i)));
+  a.lobby.partyId = b.lobby.partyId = randomUUID();
+  c.lobby.partyId = randomUUID();
+  const start = app => app.controls.groupConnect(url, app.lobby, true);
+  await start(a);
+  await Promise.all([start(b), start(c)]);
+  await waitUntil(async () => (await a.state()).room?.pendingMembers?.length);
+  const host = await a.state();
+  const guest = await b.state();
+  assert.notEqual(host.room.roomId, (await c.state()).room.roomId);
+  assert.equal(host.room.protocol, 2);
+  assert.ok(guest.room.pendingApproval);
+  assert.equal(host.room.pendingMembers[0].fingerprint, guest.fingerprint);
+  await a.command({ type: 'approve', memberId: guest.memberId, remember: true });
+  await waitUntil(async () => (await b.state()).room?.members);
+  assert.equal((await b.state()).groupVerified, false);
+  await b.command({ type: 'trust', memberId: host.memberId });
+  assert.equal((await b.state()).groupVerified, true);
+  const revision = (await b.state()).room.revision;
+  await assert.rejects(b.client.command({ type: 'draw', revision }));
+  await assert.rejects(b.client.command({ type: 'draw-settings', drawMode: 'custom', revision, preferences: { [names[0]]: '打野' } }));
+  await b.command({ type: 'draw-settings', drawMode: 'custom', revision, preferences: { [names[1]]: '打野' } });
+  await waitUntil(async () => (await a.state()).room.preferences[names[1]]);
+  await assert.rejects(a.client.command({ type: 'draw', revision }));
+  const result = await a.draw();
+  assert.equal(result.room.result.captain, host.memberId);
+  await waitUntil(async () => (await b.state()).room?.result?.id === result.room.result.id);
+  assert.deepEqual((await b.state()).room.result, result.room.result);
+  await a.command({ type: 'transfer', revision: result.room.revision, memberId: guest.memberId });
+  await waitUntil(async () => (await b.state()).localIsHost);
+  assert.equal((await b.state()).authorizedResultId, undefined);
+  await assert.rejects(a.client.command({ type: 'draw', revision: (await a.state()).room.revision }));
+  await b.controls.depart();
+  await waitUntil(async () => (await a.state()).localIsHost);
+  a.lobby.partyId = c.lobby.partyId;
+  assert.equal((await a.invoke('command', { type: 'draw' })).ok, false);
+  await a.controls.depart();
+  await c.controls.depart();
+}

@@ -22,6 +22,10 @@ function timestamp(value) {
   return value;
 }
 
+export function roundId(room, version) {
+  return room.protocol === 2 ? [room.roomId, room.createdAt, version].join(':') : [room.roomId, version].join(':');
+}
+
 export function isRoomPlayerReady(member) {
   return member.approved && (member.manual === true || member.connected);
 }
@@ -33,6 +37,7 @@ export const applyStatuses = ['applied', 'failed', 'manual'];
 export function roomCommand(command) {
   const { type, memberId, revision } = command ?? {};
   switch (type) {
+    case 'transfer': return { type, memberId, revision };
     case 'remove': return { type, memberId };
     case 'approve': return { type, memberId, revision };
     case 'sync-lobby': return { type, names: command.names };
@@ -59,8 +64,9 @@ function matchesDrawRevision(state, revision) {
   return Number.isSafeInteger(revision) && revision >= (state.drawRevision ?? state.revision) && revision <= state.revision;
 }
 
-export function createRoom({ roomId, hostId, hostName, deviceId }, now = Date.now()) {
+export function createRoom({ roomId, hostId, hostName, deviceId, group }, now = Date.now()) {
   return {
+    ...(group ? { protocol: 2, group } : {}),
     roomId: validateId(roomId, '房間代碼'),
     hostId: validateId(hostId, '成員識別'),
     revision: 0,
@@ -96,6 +102,15 @@ export function reduceRoom(state, actorId, command, { now = Date.now(), createMe
   };
 
   switch (command.type) {
+    case 'transfer': {
+      requireHost();
+      if (!state.protocol || command.revision !== state.revision || actorId === command.memberId ||
+        !next.members.some(m => m.id === command.memberId && m.connected && m.approved && !m.manual && m.deviceId)) {
+        throw new Error('無法轉交，請確認隊友仍在線上');
+      }
+      next.hostId = command.memberId;
+      break;
+    }
     case 'sync-lobby': {
       requireHost();
       if (!Array.isArray(command.names) || command.names.length < 1 || command.names.length > 5) throw new Error('LoL 大廳需要 1～5 位玩家');
@@ -113,7 +128,7 @@ export function reduceRoom(state, actorId, command, { now = Date.now(), createMe
       break;
     }
     case 'draw-settings': {
-      requireHost();
+      if (!state.protocol || !own?.approved) requireHost();
       if (!matchesDrawRevision(state, command.revision)) throw new Error('房間狀態已變更，請確認後再設定');
       if (!['random', 'custom'].includes(command.drawMode) || !command.preferences || typeof command.preferences !== 'object' || Array.isArray(command.preferences)) throw new Error('抽籤設定格式錯誤');
       const names = next.members.map((entry) => entry.name);
@@ -121,6 +136,9 @@ export function reduceRoom(state, actorId, command, { now = Date.now(), createMe
       if (entries.some(([name, role]) => !names.includes(name) || !positions.includes(role)) || (command.drawMode === 'random' && entries.length)) throw new Error('抽籤設定包含無效玩家或位置');
       validatePreferredRoles(names, command.preferences);
       const previous = state.preferences || {};
+      if (actorId !== state.hostId && names.some(name => name !== own.name && previous[name] !== command.preferences[name])) {
+        throw new Error('只能指定自己的位置');
+      }
       if ((state.drawMode || 'random') === command.drawMode && entries.length === Object.keys(previous).length && entries.every(([name, role]) => previous[name] === role)) return state;
       next.drawMode = command.drawMode;
       next.preferences = Object.fromEntries(entries);
@@ -195,7 +213,8 @@ export function reduceRoom(state, actorId, command, { now = Date.now(), createMe
       // manual seat is not entitled to another team's archived roster.
       next.resultReaders = next.members.filter(player => !player.manual).map(player => player.id);
       next.result = {
-        id: `${state.roomId}:${version}`,
+        ...(state.protocol ? { captain: actorId } : {}),
+        id: roundId(state, version),
         version,
         results: drawAssignments(next.members.map((entry) => entry.name), state.preferences || {}),
         preferences: { ...(state.preferences || {}) },
@@ -206,7 +225,11 @@ export function reduceRoom(state, actorId, command, { now = Date.now(), createMe
     }
     case 'leave': {
       if (!own) return updatePending(state, pendingMembers.filter(entry => entry.id !== actorId));
-      if (actorId === state.hostId) next.closed = true;
+      if (actorId === state.hostId) {
+        const eligible = state.protocol ? next.members.filter(m => m.id !== actorId && m.deviceId && m.connected && m.approved && !m.manual) : [];
+        if (eligible.length) next.hostId = eligible[Math.floor(Math.random() * eligible.length)].id;
+        else next.closed = true;
+      }
       if (state.lobbySynced && !next.closed) {
         delete own.deviceId;
         Object.assign(own, { id: createMemberId(), manual: true, approved: true, connected: false });
@@ -235,6 +258,7 @@ export function reduceRoom(state, actorId, command, { now = Date.now(), createMe
     }
     case 'close': {
       requireHost();
+      if (state.protocol) throw new Error('請使用離開同步，隊長將由其他成員接任');
       next.closed = true;
       invalidate(next);
       break;

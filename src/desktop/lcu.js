@@ -24,6 +24,17 @@ export function parseConnection(commandLine) {
 
 export async function discoverConnection({ signal } = {}) {
   if (process.platform !== 'win32') throw new ClientError('目前僅支援 Windows 的 LoL 客戶端');
+  // Avoid starting PowerShell while the game client is absent. If tasklist
+  // itself is unavailable, fall through to the original discovery path.
+  const system = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
+  try {
+    const { stdout } = await execFileAsync(path.join(system, 'tasklist.exe'),
+      ['/FI', 'IMAGENAME eq LeagueClientUx.exe', '/FO', 'CSV', '/NH'],
+      { windowsHide: true, timeout: 3000, maxBuffer: 128 * 1024, signal });
+    if (!/LeagueClientUx\.exe/i.test(stdout)) throw new ClientError('找不到可連線的 LoL 客戶端，請先開啟並登入');
+  } catch (error) {
+    if (signal?.aborted || error instanceof ClientError) throw error;
+  }
   // Credentials stay in the main process; never persist or log this output.
   const script = "$p = Get-CimInstance Win32_Process -Filter \"Name = 'LeagueClientUx.exe'\" | Where-Object { $_.CommandLine } | Select-Object -First 1; if ($p) { [Console]::Out.Write($p.CommandLine) }";
   try {
@@ -95,14 +106,17 @@ function fingerprint(lobby) {
     String(member.summonerId), member.puuid, member.firstPositionPreference, member.secondPositionPreference, Boolean(member.isLeader)
   ]).sort((a, b) => a[0].localeCompare(b[0]));
   return JSON.stringify([
-    lobby.localMember?.puuid, lobby.localMember?.summonerId,
+    lobby.partyId, lobby.localMember?.puuid, lobby.localMember?.summonerId,
     lobby.gameConfig?.queueId, lobby.gameConfig?.mapId, Boolean(lobby.gameConfig?.isCustom), members
   ]);
 }
 
 async function loadLobby(read, knownFingerprint) {
-  if (await read('/lol-gameflow/v1/gameflow-phase') !== 'Lobby') {
-    throw new ClientError('請先回到組隊大廳；選角、排隊或遊戲中暫不匯入');
+  const phase = await read('/lol-gameflow/v1/gameflow-phase');
+  if (phase !== 'Lobby') {
+    const error = new ClientError('請先回到組隊大廳；選角、排隊或遊戲中暫不匯入');
+    error.phase = phase;
+    throw error;
   }
   const lobby = await read('/lol-lobby/v2/lobby');
   const members = humanMembers(lobby);
@@ -137,6 +151,7 @@ async function loadLobby(read, knownFingerprint) {
     throw new ClientError('客戶端回傳重複玩家，請重新讀取');
   }
   const snapshot = {
+    ...(typeof lobby.partyId === 'string' && lobby.partyId ? { partyId: lobby.partyId } : {}),
     players, fetchedAt: new Date().toISOString(),
     localPlayerId: lobby.localMember ? String(lobby.localMember.puuid || lobby.localMember.summonerId) : null,
     queueId: lobby.gameConfig?.queueId ?? null,
@@ -177,12 +192,12 @@ export function createLobbyProbe({ discover = discoverConnection, request = requ
     }
     return readLobby({ discover, request, signal });
   }
-  async function poll(signal) {
+  async function poll(signal, full = false) {
     try {
       const active = connection ?? await discover({ signal });
       signal.throwIfAborted();
       connection = active;
-      const result = await loadLobby(endpoint => request(active, endpoint, { signal }), now() < recheckAt ? lastKey : undefined);
+      const result = await loadLobby(endpoint => request(active, endpoint, { signal }), !full && now() < recheckAt ? lastKey : undefined);
       signal.throwIfAborted();
       if (!result) return null;
       lastKey = result.key;
@@ -196,5 +211,5 @@ export function createLobbyProbe({ discover = discoverConnection, request = requ
       throw error;
     }
   }
-  return { read, poll, reset };
+  return { read, poll, reset, invalidate() { lastKey = undefined; }, active: () => connection };
 }

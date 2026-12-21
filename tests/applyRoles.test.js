@@ -104,18 +104,17 @@ test('stale or manual names and invalid draw payloads cannot change the client',
   }
 });
 
-test('五人滿隊只送主位，副位缺失、未選或撞位都可套用', async () => {
-  for (const options of [{ missingSecond: true }, { second: 'UNSELECTED' }, { second: 'MIDDLE' }]) {
+test('五人滿隊明確清除副位，即使主位已符合也要核對副位', async () => {
+  for (const options of [{ missingSecond: true }, { second: 'UNSELECTED' }, { second: 'MIDDLE' }, { first: 'MIDDLE' }]) {
     const mock = fixture({ count: 5, ...options });
     const result = await applyCurrentPlayerRoles(mock.results, mock);
-    assert.deepEqual(mock.writes, [{ method: 'PUT', body: { firstPreference: 'MIDDLE' } }]);
-    assert.equal(Object.hasOwn(mock.writes[0].body, 'secondPreference'), false);
-    assert.equal(result.secondPosition, options.second ?? 'UNSELECTED');
+    assert.deepEqual(mock.writes, [{ method: 'PUT', body: { firstPreference: 'MIDDLE', secondPreference: 'UNSELECTED' } }]);
+    assert.equal(result.secondPosition, 'UNSELECTED');
   }
-  const matching = fixture({ count: 5, first: 'MIDDLE', missingSecond: true });
+  const matching = fixture({ count: 5, first: 'MIDDLE', second: 'UNSELECTED' });
   assert.equal((await applyCurrentPlayerRoles(matching.results, matching)).unchanged, true);
   assert.deepEqual(matching.writes, []);
-  const mismatch = fixture({ count: 5, ignoreWrite: true });
+  const mismatch = fixture({ count: 5, first: 'MIDDLE', ignoreWrite: true });
   await assert.rejects(applyCurrentPlayerRoles(mismatch.results, mismatch), /分路與預期不符/);
   assert.equal(mismatch.writes.length, 1);
 });

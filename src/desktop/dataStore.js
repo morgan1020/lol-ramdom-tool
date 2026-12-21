@@ -12,14 +12,18 @@ const emptyDiscord = () => ({ ...DEFAULT_DISCORD_SYNC, destinations: [] });
 
 function checkPreferences(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
-    Object.keys(value).some(key => !['theme', 'autoApplyRoles', 'drawMode'].includes(key)) ||
+    Object.keys(value).some(key => !['theme', 'autoApplyRoles', 'drawMode', 'closeAction', 'syncUrl', 'groupSync', 'groupAccount'].includes(key)) ||
+    (value.closeAction !== undefined && !['ask', 'tray', 'quit'].includes(value.closeAction)) ||
+    (value.groupAccount !== undefined && (typeof value.groupAccount !== 'string' || !/^[a-f0-9]{64}$/.test(value.groupAccount))) ||
+    (value.groupSync !== undefined && typeof value.groupSync !== 'boolean') ||
+    (value.syncUrl !== undefined && (typeof value.syncUrl !== 'string' || value.syncUrl.length > 2048)) ||
     ![null, 'light', 'dark'].includes(value.theme) || typeof value.autoApplyRoles !== 'boolean' ||
     !['random', 'client', 'custom'].includes(value.drawMode)) {
     throw new DataError('App 偏好設定格式錯誤');
   }
   // The stable v1 file format requires this key. The UI now derives the mode
   // entirely from this roster's explicitly selected roles.
-  return { theme: value.theme, autoApplyRoles: value.autoApplyRoles, drawMode: 'random' };
+  return { ...value, theme: value.theme, autoApplyRoles: value.autoApplyRoles, drawMode: 'random' };
 }
 
 function legacyHash(legacy) {

@@ -18,6 +18,13 @@ export function ModalFrame({ title, open = true, onClose, children, className = 
 
   function dismiss() { if (!busy) onClose(); }
   return <dialog ref={ref} className={'dialog-layer ' + className} aria-labelledby={labelId}
+    onKeyDown={event => {
+      // Consume Escape in the top dialog before Chromium dismisses stacked dialogs.
+      if (event.key !== 'Escape' || event.defaultPrevented || event.currentTarget.querySelector('[role=listbox]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) dismiss();
+    }}
     onCancel={event => { event.preventDefault(); dismiss(); }}
     onClick={event => { if (event.target === event.currentTarget) dismiss(); }}>
     {open && <div className="dialog-content">
@@ -31,11 +38,11 @@ export function ModalFrame({ title, open = true, onClose, children, className = 
   </dialog>;
 }
 
-export function ConfirmDialog({ title, children, confirm, onConfirm, onCancel, busy, error }) {
+export function ConfirmDialog({ title, children, confirm, onConfirm, onCancel, busy, error, cancel = '取消', variant = 'danger' }) {
   return <ModalFrame title={title} onClose={onCancel} className="confirm-dialog" busy={busy}
     footer={<>
-      <Button onClick={onCancel} disabled={busy} autoFocus>取消</Button>
-      <Button variant="danger" onClick={onConfirm} disabled={busy}>{confirm}</Button>
+      <Button onClick={onCancel} disabled={busy} autoFocus>{cancel}</Button>
+      <Button variant={variant} onClick={onConfirm} disabled={busy}>{confirm}</Button>
     </>}>
     <p>{children}</p>
     {error && <p className="error-text" role="alert">{error}</p>}

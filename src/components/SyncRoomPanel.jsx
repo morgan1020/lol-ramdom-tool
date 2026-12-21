@@ -15,7 +15,7 @@ const reports = { applied: '已套用', manual: '手動換路', failed: '套用�
 function Approval({ member, sync, disabled }) {
   const [remember, setRemember] = useState(false);
   return <div className="friend-request">
-    <strong>{member.name} 申請加入{!member.connected && '（已離線）'}</strong>
+    <strong>{member.name} 申請加入{member.fingerprint && ' · 請核對 ' + member.fingerprint}{!member.connected && '（已離線）'}</strong>
     {sync.pairableMemberIds?.includes(member.id) && <label className="check-field">
       <input type="checkbox" checked={remember} onChange={event => setRemember(event.target.checked)} disabled={disabled} />
       記住裝置，下次同隊自動核准
@@ -47,7 +47,8 @@ function PlayerState({ member, own, view, sync, application }) {
   if (view.result && status) return <span className={'receipt ' + status}>{reports[status]}</span>;
   if (view.result && own && application.working) return '套用中…';
   if (view.result) return own ? '尚未確認套用' : '等待回報';
-  return member.id === sync.room.hostId ? '主持人在線' : 'App 在線';
+  if (member.id !== sync.room.hostId) return 'App 在線';
+  return sync.groupMode ? '抽籤隊長在線' : '主持人在線';
 }
 
 export function SyncRoomPanel(props) {
@@ -59,7 +60,7 @@ export function SyncRoomPanel(props) {
   const [copyError, setCopyError] = useState('');
   const online = room.members?.filter(p => !p.manual && p.connected).length;
   const labels = createPlayerLabels((room.members ?? []).map(player => player.name));
-  const leaveLabel = host ? connected ? '關閉房間' : '中止連線' : '退出房間';
+  const leaveLabel = sync.groupMode ? '停用同步' : host ? connected ? '關閉房間' : '中止連線' : '退出房間';
   const hostPlayer = room.members?.find(player => player.id === room.hostId);
   const rememberHost = !host && !pending && hostPlayer && sync.pairableMemberIds?.includes(room.hostId) &&
     !sync.trustedMemberIds?.includes(room.hostId);
@@ -85,6 +86,9 @@ export function SyncRoomPanel(props) {
         ? <span title="已記住裝置" aria-label="已記住裝置" role="img"><UiIcon name="shield" /></span>
         : <IconButton label={'記住裝置 ' + label} icon="shield" disabled={busy || !connected || !player.connected}
           onClick={() => setConfirm({ type: 'trust', player })} />)}
+      {host && sync.groupMode && player.connected && <IconButton icon="transfer" disabled={busy || !connected}
+        label={'轉交隊長給 ' + player.name}
+        onClick={() => setConfirm({ type: 'transfer', player, revision: room.revision })} />}
       {host && <IconButton label={'移除 ' + player.name} icon="close" disabled={busy || !connected}
         onClick={() => setConfirm({ type: 'remove', player })} />}
     </div>;
@@ -93,30 +97,47 @@ export function SyncRoomPanel(props) {
   async function confirmAction() {
     let ok;
     if (confirm.type === 'leave') {
-      ok = connected ? await sync.command({ type: 'leave' }) : await sync.disconnect();
+      if (sync.groupMode) ok = await props.prefs.changeGroup(false);
+      else ok = connected ? await sync.command({ type: 'leave' }) : await sync.disconnect();
+    } else if (confirm.type === 'transfer') {
+      ok = await sync.command({ type: 'transfer', memberId: confirm.player.id, revision: confirm.revision });
+      if (!ok) setConfirm(null);
     } else {
       ok = await sync.command({ type: confirm.type, memberId: confirm.player.id });
     }
     if (ok) setConfirm(null);
   }
 
-  const prompt = confirm?.type === 'trust'
-    ? ['記住這部裝置？', '記住裝置', '請先和 ' + confirm.player.name + ' 確認這次連線。之後同隊時會自動' +
-        (host ? '核准對方的加入申請。' : '加入這位主持人的房間。') + '可在設定中撤銷。']
-    : confirm?.type === 'remove'
-      ? ['移出房間？', '確認移出', '將 ' + confirm.player.name + ' 移出同步房間。對方仍會留在 LoL 大廳。']
-      : [leaveLabel + '？', leaveLabel, (host ? connected ? '關閉後所有隊友都會離開房間。' : '目前無法通知其他隊友，僅中止本機連線。'
-        : '離開後要重新加入，才會收到下一輪結果。') + '原本的名單與結果會保留。'];
+  function promptFor(action) {
+    const leader = sync.groupMode ? '隊長' : '主持人';
+    switch (action.type) {
+      case 'transfer':
+        return ['轉交抽籤隊長？', '確認轉交', '由 ' + action.player.name + ' 負責抽籤。LoL 大廳隊長不會改變。'];
+      case 'trust':
+        return ['記住這部裝置？', '記住裝置', '請先和 ' + action.player.name + ' 確認這次連線。之後同隊時會自動' +
+          (host ? '核准對方的加入申請。' : '加入這位' + leader + '的房間。') + '可在設定中撤銷。'];
+      case 'remove':
+        return ['移出房間？', '確認移出', '將 ' + action.player.name + ' 移出同步房間。對方仍會留在 LoL 大廳。'];
+      case 'leave':
+        if (sync.groupMode) return ['停用好友同步？', '停用同步', '將離開群組，若你是隊長，將由其他在線成員接任。'];
+        const detail = !host ? '離開後要重新加入，才會收到下一輪結果。'
+          : connected ? '關閉後所有隊友都會離開房間。' : '目前無法通知其他隊友，僅中止本機連線。';
+        return [leaveLabel + '？', leaveLabel, detail + '原本的名單與結果會保留。'];
+    }
+  }
+  const prompt = confirm && promptFor(confirm);
 
   const summary = <>
     <span className="connection" role="status">{connected ? '房間已連線' : sync.connection === 'reconnecting' ? '重新連線中…' : '連線已中斷'}</span>
-    {host ? <CopyResultButton className="sync-room-code" label={'複製邀請（房碼 ' + room.roomId + '）'}
+    {sync.groupMode ? <span>我的裝置 {sync.fingerprint} · {host ? '抽籤隊長' : '同步成員'}</span> : host ? <CopyResultButton className="sync-room-code" label={'複製邀請（房碼 ' + room.roomId + '）'}
       copiedLabel="已複製房間邀請" onCopy={copyInvitation} resetKey={room.roomId}>{room.roomId}</CopyResultButton>
       : <span className="sync-room-code">{room.roomId}</span>}
     {!pending && <span>隊伍 {room.members.length} 人 · App 在線 {connected ? online : '—'} 人</span>}
+    {sync.groupMode && !pending && !host && !sync.groupVerified &&
+      <span>請先核對隊長裝置 {hostPlayer?.fingerprint} 並記住隊長，才會自動套用。</span>}
     {rememberHost && <button className="text-button" type="button" disabled={busy || !connected || !hostPlayer.connected}
       onClick={() => setConfirm({ type: 'trust', player: hostPlayer })}>
-      <UiIcon name="shield" />記住主持人
+      <UiIcon name="shield" />{sync.groupMode ? '記住隊長' : '記住主持人'}
     </button>}
     {host && <IconButton label="讀取 LoL 隊伍" icon="refresh" disabled={busy || !connected || Boolean(changed)}
       onClick={() => refresh(false)} />}
@@ -127,7 +148,7 @@ export function SyncRoomPanel(props) {
     <Button disabled={busy} onClick={() => setConfirm({ type: 'leave' })}>{leaveLabel}</Button>
   </>;
 
-  return <RoleWorkspace title={pending ? '等待主持人核准加入' : result ? '本次分路' : '好友同步'}
+  return <RoleWorkspace title={pending ? (sync.groupMode ? '等待隊長核准加入' : '等待主持人核准加入') : result ? '本次分路' : '好友同步'}
     summary={summary} controls={controls} className="sync-room-panel" busy={busy}
     result={result} draw={host ? () => refresh(true) : null} drawDisabled={!canDraw}
     discord={discord} manageDiscord={manageDiscord}>
@@ -146,7 +167,7 @@ export function SyncRoomPanel(props) {
     {host && offline.length > 0 && connected && <Notice>等待 {offline.map(p => labels[p.name]).join('、')} 重新連線，可移出房間改為手動換路。</Notice>}
     {!pending && <RoleResultCards players={room.members} result={result} preferences={room.preferences}
       localPlayerId={self.id} busy={busy || !connected || !room.lobbySynced || changed}
-      designate={host ? designate : null} playerAction={playerAction}
+      designate={host || room.protocol ? designate : null} ownOnly={!host} playerAction={playerAction}
       playerStatus={(member, own) => <PlayerState {...{ member, own, view, sync, application }} />} />}
     {application.error && <Notice id="apply-roles" tone="error">{application.error} 請在 LoL 手動確認。</Notice>}
     {application.retryStatus && <Notice id="receipt-failed" tone="warning"
@@ -155,6 +176,7 @@ export function SyncRoomPanel(props) {
     </Notice>}
     {view.archived && <PreviousDraw draw={view.archived} />}
     {confirm && <ConfirmDialog title={prompt[0]} confirm={prompt[1]} onConfirm={confirmAction}
+      variant={['trust', 'transfer'].includes(confirm.type) ? 'primary' : 'danger'}
       onCancel={() => setConfirm(null)} busy={busy} error={sync.error}>{prompt[2]}</ConfirmDialog>}
   </RoleWorkspace>;
 }

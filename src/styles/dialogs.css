@@ -41,12 +41,14 @@ body:has(.dialog-layer[open]) { overflow: hidden; }
 .confirm-dialog .error-text { margin-top: 14px; }
 .confirm-dialog .dialog-footer { border-top: 0; padding-top: 0; }
 .sync-connect-dialog { width: min(510px, 100vw - 40px); }
-.pair-actions { margin: 22px 0 14px; }
+.pair-actions { margin: 12px 0; }
 .pair-actions .btn { flex: 1 0 auto; }
 .sync-connect-dialog .stack-form { padding-bottom: 16px; }
-.sync-connect-dialog .toggle-switch { margin-block: 8px; }
 .sync-connect-dialog .fine-print { margin-top: 8px; }
-.sync-service-settings { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 10px; }
+.sync-service-settings { margin-block: 8px 16px; }
+.sync-service-settings .stack-form { padding-block: 8px; }
+.sync-service-settings + .option-row, .manual-pairing { border-top: 1px solid var(--line); padding-top: 14px; }
+.manual-pairing { margin-top: 16px; }
 
 .settings-dialog { width: min(636px, 100vw - 40px); }
 .settings-dialog .dialog-body { padding-top: 0; }

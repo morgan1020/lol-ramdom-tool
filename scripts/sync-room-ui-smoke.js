@@ -2,7 +2,7 @@
 // synthetic game fixtures and isolated, encrypted profiles under release/.
 import { app } from 'electron';
 import assert from 'node:assert/strict';
-import { startParticipant } from './room-participant.js';
+import { startParticipant, setApply } from './room-participant.js';
 import { mkdirSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -47,28 +47,19 @@ async function createTestServer() {
   } catch (error) { await mf.dispose(); throw error; }
 }
 
-async function openEntry(client) {
-  await client.run(async ({ $, wait, click }) => {
+async function openEntry(client, manual = true) {
+  await client.run(async ({ $, wait, click }, manual) => {
     await wait(() => $('#open-sync-room:not(:disabled)'), '好友同步入口未就緒');
     click('好友同步');
+    await wait(() => $('.sync-connect-dialog .manual-pairing'));
+    if (manual) $('.sync-connect-dialog .manual-pairing').open = true;
     await wait(() => $('dialog.sync-connect-dialog[open]'));
-  });
-}
-
-async function setApply(client, enabled) {
-  await client.run(async ({ $, wait, check }, enabled) => {
-    const scope = $('dialog.sync-connect-dialog[open]') || $('.sync-room-panel');
-    const control = () => $('[aria-label="自動套用我的分路"]', scope);
-    await wait(() => control() && !control().disabled);
-    check(control().getAttribute('aria-checked') !== String(enabled), '自動套用開關初值錯誤');
-    control().click();
-    await wait(() => !control().disabled && control().getAttribute('aria-checked') === String(enabled));
-  }, enabled);
+  }, manual);
 }
 
 async function createRoom(host) {
   await host.run(async ({ $, cards, click, wait, check }) => {
-    check($('.sync-connect-dialog [aria-checked=true]'), '進房前未保留自動套用選項');
+    check($('.sync-connect-dialog [aria-label="自動套用我的分路"][aria-checked=true]'), '進房前未保留自動套用選項');
     click('建立房間');
     await wait(() => $('.sync-room-panel .primary-draw:not(:disabled)') && cards().length === 5, '未建立五人房間');
   });
@@ -80,7 +71,7 @@ async function createRoom(host) {
 async function pasteAndJoin(guest, text) {
   await guest.run(async ({ $, click, wait, check }, text) => {
     const field = $('#sync-invitation');
-    if (!field.closest('details').open) $('.sync-connect-dialog summary').click();
+    if (!field.closest('details').open) field.closest('details').querySelector('summary').click();
     await wait(() => field.closest('details').open && !field.disabled);
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(field, text);
     field.dispatchEvent(new Event('input', { bubbles: true }));
@@ -404,6 +395,14 @@ async function rosterChange(host, guest, result) {
   }
 }
 
+async function waitForNoWindows(client) {
+  const deadline = Date.now() + 5000;
+  while ((await client.metrics()).windows && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.equal((await client.metrics()).windows, 0);
+}
+
 async function afterRestart(host, guest, room) {
   // Neither app clicks "join" or "approve" here. The only retained state is
   // the independent userData directory for each participant.
@@ -412,11 +411,18 @@ async function afterRestart(host, guest, room) {
   await guest.capture('friends-settings.png');
   await guest.send('background');
   await guest.run(async ({ $, click, wait }) => {
-    click('縮至系統匣');
-    await wait(() => !$('dialog[open]'), '無法縮至系統匣');
+    $('#settings-general').click();
+    await wait(() => $('#settings-general[aria-selected=true]'));
+    setTimeout(() => click('縮至系統匣'), 50);
   });
+  await waitForNoWindows(guest);
   assert.equal((await guest.metrics()).visible, false);
-  const result = await draw(host, guest, 1, 'applied');
+  await host.run(async ({ draw, wait }) => {
+    await draw(5);
+    await wait(async () => Object.keys((await window.lolDesktop.syncRoom.getState()).state.room.applyStatus ?? {}).length === 2);
+  });
+  const result = (await host.state()).room.result;
+  assert.equal((await guest.metrics()).writes.length, 1);
   assert.equal((await guest.metrics()).visible, false);
   await guest.send('restore');
   assert.equal((await guest.metrics()).visible, true);
@@ -501,9 +507,11 @@ async function verify(url, start) {
   await guest.ready;
   const next = await afterRestart(host, guest, room);
   const second = await checkEffects(host, guest, [next], [next], applyDrawToStats(stats, next.results), 0);
+  console.log('驗證 v2 自動建組、裝置配對、背景結果與異常終止');
+  await verifyGroupV2(host, guest);
   await Promise.all([host.stop(true), guest.stop(true)]);
   return {
-    realLoopbackWebSocket: true, cloudflareLocalRuntime: cloud, isolatedElectronProcesses: 2,
+    v2Group: true, v2HeadlessRegroup: true, v2TrayAndCrash: true, realLoopbackWebSocket: true, cloudflareLocalRuntime: cloud, isolatedElectronProcesses: 2,
     realDesktopIpc: true, syntheticLobby: true, systemClipboardUntouched: true,
     invitationCopiesServiceAndRoom: true, invitationRequiresExplicitJoin: true, roomCodeJoin: true,
     missingMatchFallsBackToInvitation: true, ambiguousMatchFallsBackToInvitation: true,
@@ -544,3 +552,77 @@ app.whenReady().then(async () => {
     app.exit(process.exitCode || 0);
   }
 });
+
+async function verifyGroupV2(host, guest) {
+  const enable = async client => {
+    await openEntry(client, false);
+    if (client === guest) await client.capture('v2-entry.png');
+    await client.run(({ click }) => click('好友自動同步'));
+    await confirm(client, '啟用同步');
+  };
+  await Promise.all([enable(host), enable(guest)]);
+  await host.run(async ({ $, wait }) => wait(() => $('.friend-request input'), '新裝置沒有配對請求', 20000));
+  const current = await host.state();
+  assert.equal(current.room.protocol, 2);
+  assert.equal(current.localIsHost, true);
+  assert.equal(current.room.pendingMembers[0].fingerprint, (await guest.state()).fingerprint);
+  await host.run(({ $, click }) => {
+    $('.friend-request input').click();
+    click('核准 隊友#TW2');
+  });
+  await guest.run(async ({ button, wait, click }) => {
+    await wait(() => button('記住隊長'));
+    click('記住隊長');
+  });
+  await confirm(guest, '記住裝置');
+  await guest.run(async ({ $, wait, check }) => {
+    await wait(async () => (await window.lolDesktop.syncRoom.getState()).state.groupVerified);
+    check(document.querySelectorAll('.sync-role-picker').length === 1, '成員只應能指定自己');
+    check(!$('.primary-draw'), '成員不能抽籤');
+  });
+  await host.send('resize', 760, 640);
+  await host.capture('v2-team-compact.png');
+  // Both renderers are gone before either synthetic client changes lobby.
+  await Promise.all([host, guest].map(c => c.run(() => {
+    setTimeout(() => window.lolDesktop.minimizeToTray(), 30);
+  })));
+  await Promise.all([host, guest].map(waitForNoWindows));
+  const partyId = 'bbbb1234-1234-4444-bbbb-111111111111';
+  await host.fixture({ partyId });
+  const waitGroup = async (app, online) => {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const metrics = await app.metrics();
+      assert.equal(metrics.windows, 0);
+      if (metrics.group?.id !== current.room.roomId && metrics.group?.online === online) return metrics.group.id;
+      await new Promise(resolve => setTimeout(resolve, 150));
+    }
+    throw Error('背景切換大廳後沒有自動建組或配對');
+  };
+  const id = await waitGroup(host, 1);
+  await guest.fixture({ partyId });
+  assert.equal(await waitGroup(guest, 2), id);
+  assert.equal(await waitGroup(host, 2), id);
+  await Promise.all([host.send('restore'), guest.send('restore')]);
+  assert.equal((await guest.state()).groupVerified, true);
+  await guest.send('crash');
+  await waitForNoWindows(guest);
+  const before = await guest.metrics();
+  assert.equal(before.windows, 0);
+  await host.run(async ({ draw, wait }) => {
+    await draw(5);
+    await wait(async () => Object.keys((await window.lolDesktop.syncRoom.getState()).state.room.applyStatus ?? {}).length === 2);
+  });
+  const after = await guest.metrics();
+  assert.equal(after.writes.length, before.writes.length + 1);
+  assert.equal(after.notices.length, before.notices.length + 1);
+  assert.match(after.notices.at(-1), /已成功套用/);
+  await guest.send('restore');
+  await guest.send('reload');
+  const restored = await guest.metrics();
+  assert.equal(restored.writes.length, after.writes.length);
+  assert.equal(restored.notices.length, after.notices.length);
+  await host.run(({ click }) => click('轉交隊長給 隊友#TW2'));
+  await confirm(host, '確認轉交');
+  await guest.run(async ({ $, wait }) => wait(() => $('.primary-draw:enabled')));
+  assert.equal((await guest.state()).localIsHost, true);
+}

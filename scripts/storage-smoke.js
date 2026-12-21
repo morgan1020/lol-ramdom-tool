@@ -45,6 +45,7 @@ app.whenReady().then(async () => {
     registerDataIpc({ ipcMain, store, isSender: allowed, getWindow: () => window, dialog: { showSaveDialog: async () => ({ canceled: false, filePath: path.join(output, 'exported-stats.json') }) }, shell: { openPath: async () => '' } });
     ipcMain.handle('lol:read-lobby', () => ({ ok: false, message: '測試環境未連線客戶端' }));
     ipcMain.handle('lol:set-follow', () => ({ ok: true }));
+    ipcMain.handle('app:background', () => ({}));
     ipcMain.handle('app:version', () => app.getVersion());
     ipcMain.handle('sync-room:get-state', () => ({ ok: true, state: { connection: 'disconnected' } }));
     ipcMain.handle('lol:apply-roles', () => ({ ok: false, message: '測試環境不修改客戶端' }));

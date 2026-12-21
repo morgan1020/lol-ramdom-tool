@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useLayoutEffect } from 'react';
 import championData from '../data/champions.json';
 import positionData from '../data/champion-positions.json';
 import { drawChampion } from '../domain/drawChampion.js';
@@ -26,9 +26,12 @@ function Portrait({ champion }) {
   </div>;
 }
 
-export default function ChampionDrawPanel() {
-  const [position, setPosition] = useState('TOP');
-  const [pick, setPick] = useState(null);
+export default function ChampionDrawPanel({ saved }) {
+  const [position, setPosition] = useState(saved?.position ?? 'TOP');
+  const [pick, setPick] = useState(saved?.pick ?? null);
+  useLayoutEffect(() => {
+    window.lolDesktop?.saveBoard?.({ hero: { position, pick } });
+  }, [position, pick]);
   const result = pick?.champion;
   const [showPool, setShowPool] = useState(false);
   const [query, setQuery] = useState('');

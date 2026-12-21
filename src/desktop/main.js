@@ -1,16 +1,19 @@
-import { app, BrowserWindow, ipcMain, net, protocol, session, shell, safeStorage, dialog, Menu, Tray } from 'electron';
+import { app, BrowserWindow, ipcMain, net, protocol, session, shell, safeStorage, dialog, Menu, Tray, Notification, powerMonitor } from 'electron';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import manifest from '../../package.json' with { type: 'json' };
 import { appUrl, resolveAsset } from './appProtocol.js';
 import { createDiagnostics } from './diagnostics.js';
 import { clientAccess, createLobbySource, registerLobbyIpc } from './lobbyIpc.js';
-import { bindWindowTray } from './windowTray.js';
+import { createAppTray } from './windowTray.js';
+import { bindAppShutdown } from './syncRoomLifecycle.js';
 import { DesktopDataStore } from './dataStore.js';
 import { registerDataIpc } from './dataIpc.js';
 import { createSystemEncryption } from './encryption.js';
 import { registerSyncRoomIpc } from './syncRoomIpc.js';
-import { bindSyncRoomWindowLifecycle } from './syncRoomLifecycle.js';
+import { createBackground } from './background.js';
+let shutdown;
+let background;
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const assetRoot = path.resolve(directory, '../../dist');
@@ -35,27 +38,24 @@ function isAppSender(event) {
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'lol-draw', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
 
-function createWindow() {
+function createWindow(bounds) {
   mainWindow = new BrowserWindow({
     title: '英雄聯盟抽籤工具', width: 1040, height: 760, minWidth: 760, minHeight: 640,
     autoHideMenuBar: true, backgroundColor: '#f4f5f7',
-    icon,
+    icon, ...bounds, show: false,
     webPreferences: { preload: path.join(directory, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true }
   });
-  windowTray = bindWindowTray(mainWindow, { Tray, Menu, icon });
-  // A fresh renderer has no memory of which round it handled. Keep the room
-  // connected but never authorize the existing result as a new application.
-  const detachRenderer = () => {
-    lobby.detach();
-    syncRoom.skipCurrentResult();
-  };
-  mainWindow.on('close', lobby.detach);
-  mainWindow.webContents.on('did-start-navigation', event => {
-    if (event.isMainFrame && !event.isSameDocument) detachRenderer();
+  const win = mainWindow;
+  win.once('ready-to-show', () => { if (!win.isDestroyed() && !shutdown?.exiting) win.show(); });
+  win.on('close', event => {
+    if (!shutdown?.exiting) {
+      event.preventDefault();
+      void windowTray.close(win);
+    }
   });
-  mainWindow.webContents.on('render-process-gone', detachRenderer);
-  mainWindow.on('close', syncRoom.revokeConsent);
-  bindSyncRoomWindowLifecycle(mainWindow, syncRoom.client);
+  win.webContents.on('render-process-gone', () => {
+    if (!shutdown?.exiting && !win.isDestroyed()) windowTray.minimize();
+  });
   mainWindow.webContents.on('will-navigate', (event) => event.preventDefault());
   mainWindow.webContents.on('will-attach-webview', (event) => event.preventDefault());
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -68,7 +68,7 @@ function createWindow() {
     return { action: 'deny' };
   });
   void mainWindow.loadURL(appUrl);
-  mainWindow.on('closed', () => { lobby.detach(); windowTray = null; mainWindow = null; });
+  mainWindow.on('closed', () => { if (win === mainWindow) mainWindow = null; });
 }
 
 if (access.production && !app.requestSingleInstanceLock()) {
@@ -81,15 +81,52 @@ if (access.production && !app.requestSingleInstanceLock()) {
     // when a synthetic handler is absent or installed too late.
     const store = new DesktopDataStore({
       directory: path.join(app.getPath('userData'), 'data'), encryption,
-      send: access.production && !fixture ? undefined : async () => { throw new Error('測試環境不傳送 Discord 訊息'); }
+      send: access.production && !fixture ? undefined : fixture?.send ?? (async () => { throw new Error('測試環境不傳送 Discord 訊息'); })
     });
-    registerDataIpc({ ipcMain, store, isSender: isAppSender, getWindow: () => mainWindow, dialog, shell });
     const bridge = { ipcMain, isSender: isAppSender, getWindow: () => mainWindow };
+    registerDataIpc({ ...bridge, store, dialog, shell, getBoard: () => background.load(),
+      preparePreferences: patch => background.preparePreferences(patch), onGroupChange: () => background.configure() });
     const diagnose = createDiagnostics(store.directory);
-    lobby = registerLobbyIpc({ ...bridge, diagnose, getRoom: () => syncRoom, source: createLobbySource(access, fixture) });
-    syncRoom = registerSyncRoomIpc({ ...bridge, diagnose, directory: store.directory, encryption, getLobby: lobby.getLobby });
+    lobby = registerLobbyIpc({ ...bridge, diagnose, persistent: true,
+      onLobby: (reply, phase) => background.changed(reply, phase), onFollow: enabled => background.configure(enabled),
+      getRoom: () => syncRoom, source: createLobbySource(access, fixture) });
+    syncRoom = registerSyncRoomIpc({ ...bridge, diagnose, directory: store.directory, encryption,
+      onState: state => void background?.observed(state).catch(() => diagnose('result', 'failed')),
+      onDraw: result => background.drawn(result), getLobby: lobby.getLobby });
+    const quit = () => app.quit();
+    windowTray = createAppTray({ Tray, Menu, icon, getWindow: bridge.getWindow, createWindow, quit, dialog, store });
+    app.setAppUserModelId(manifest.name.includes('preview') ? 'tw.lolrandom.desktop.preview.v2' : 'tw.lolrandom.desktop');
+    background = createBackground({ store, lobby, sync: syncRoom,
+      send(channel, data) { mainWindow?.webContents.send(channel, data); },
+      notify(body) {
+        if (mainWindow?.isFocused() && mainWindow.isVisible()) return;
+        if (fixture) return fixture.notify?.(body);
+        if (!Notification.isSupported()) return;
+        const toast = new Notification({ title: '英雄聯盟抽籤工具', body, icon });
+        toast.once('click', () => { if (!shutdown?.exiting) windowTray.restore(); });
+        toast.show();
+      }
+    });
+    powerMonitor.on('resume', () => lobby.refresh());
+    ipcMain.on('app:board', (event, value) => {
+      if (!isAppSender(event)) return;
+      background.save(value);
+    });
+    ipcMain.handle('app:background', (event, action, value) => {
+      if (!isAppSender(event)) return;
+      if (action === 'retry') return background.retry();
+      if (action === 'discord') return background.retryDiscord(value);
+      return background.snapshot();
+    });
+    shutdown = bindAppShutdown({ app, background, windowTray, lobby, syncRoom, store });
     session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => callback(permission === 'clipboard-sanitized-write'));
     session.defaultSession.setPermissionCheckHandler((_webContents, permission) => permission === 'clipboard-sanitized-write');
+    ipcMain.on('app:close-ready', event => {
+      if (isAppSender(event)) windowTray.ready(mainWindow);
+    });
+    ipcMain.handle('app:answer-close', (event, action) => {
+      if (isAppSender(event)) return windowTray.answer(mainWindow, action);
+    });
     ipcMain.handle('app:version', event => isAppSender(event) ? manifest.version : null);
     ipcMain.handle('app:minimize-to-tray', event => isAppSender(event)
       ? windowTray.minimize()
@@ -105,7 +142,7 @@ if (access.production && !app.requestSingleInstanceLock()) {
       } catch { return new Response('Not found', { status: 404 }); }
     });
     createWindow();
-    app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+    app.on('activate', () => windowTray.restore());
   });
-  app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+  app.on('window-all-closed', () => {});
 }

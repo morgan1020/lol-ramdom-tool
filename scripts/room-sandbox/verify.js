@@ -102,7 +102,7 @@ export async function verify(panel, current, output) {
           lcu.unchanged++;
         } else {
           assert.deepEqual(attempt.puts, [{ firstPreference: roles[expected.main],
-            ...(size < 5 ? { secondPreference: roles[expected.secondary] } : {}) }]);
+            secondPreference: size < 5 ? roles[expected.secondary] : 'UNSELECTED' }]);
           lcu.puts++;
         }
         if (id === staleSeat) {

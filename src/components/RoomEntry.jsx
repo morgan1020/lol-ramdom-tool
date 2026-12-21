@@ -2,11 +2,13 @@ import React, { useState, useRef } from 'react';
 import { formatRoomInvitation, parseRoomInvitation, validateRoomServiceUrl } from '../domain/roomInvitation.js';
 import { keepPreferences } from '../domain/rosterView.js';
 import { ModalFrame } from './ModalFrame.jsx';
-import { Button, Notice } from './Controls.jsx';
+import { GroupSettings, useSyncService } from './GroupSettings.jsx';
+import { Button, Notice, OptionRow } from './Controls.jsx';
 import { ToggleSwitch } from './ToggleSwitch.jsx';
 
 export function RoomEntry({ sync, lobby, board, prefs, onClose }) {
-  const [url, setUrl] = useState(sync.serviceUrl || sync.defaultServiceUrl || '');
+  const service = useSyncService(prefs, sync);
+  const { url } = service;
   const [invitation, setInvitation] = useState('');
   const [message, setMessage] = useState('');
   const [expanded, setExpanded] = useState(false);
@@ -65,36 +67,31 @@ export function RoomEntry({ sync, lobby, board, prefs, onClose }) {
   }
 
   return <ModalFrame title="好友同步" className="sync-connect-dialog" onClose={onClose} busy={busy}>
-    <p>讓同一個 LoL 大廳的朋友一起看結果。沒開 App 的隊友也會參加抽籤。</p>
     <Notice tone="error" id="join-error">{message || sync.error}</Notice>
-    <div className="pair-actions">
-      <Button icon="plus" variant="primary" disabled={busy || !url.trim()} onClick={() => enter('create')}>建立房間</Button>
-      <Button icon="users" disabled={busy || !url.trim()} onClick={() => enter('find')}>加入目前隊伍</Button>
-    </div>
-    {busy && <div className="option-row" role="status">{connecting ? '連線中…' : '正在確認隊伍…'}
-      {connecting && <Button onClick={() => sync.disconnect()}>取消連線</Button>}
-    </div>}
-    <details open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
-      <summary>使用邀請或房碼</summary>
-      <form onSubmit={event => { event.preventDefault(); void enter('code'); }} className="stack-form">
-        <label htmlFor="sync-invitation">邀請或房碼</label>
-        <textarea id="sync-invitation" rows="3" value={invitation} maxLength={4096} disabled={busy}
-          onChange={event => setInvitation(event.target.value)} placeholder="貼上完整邀請或輸入房碼" />
-        {fields && <p>連線服務　{fields.url}</p>}
-        <Button type="submit" disabled={busy || !invitation.trim()}>申請加入</Button>
-      </form>
-    </details>
-    <ToggleSwitch enabled={prefs.autoApply} caption="自動套用我的分路" label="自動套用我的分路"
-      onToggle={prefs.changeApply} disabled={busy} />
-    <details className="sync-service-settings" open={!sync.defaultServiceUrl && !sync.serviceUrl}>
-      <summary>進階同步設定</summary>
-      <div className="stack-form">
-        <label htmlFor="sync-server-url">同步服務位址</label>
-        <input id="sync-server-url" placeholder="wss://…/rooms" value={url} maxLength={2048} disabled={busy}
-          onChange={event => setUrl(event.target.value)} autoComplete="off" spellCheck={false} />
-        <p>若未設定服務，可貼上完整邀請。只輸入房碼時，需與主持人使用同一服務。</p>
+    <GroupSettings prefs={prefs} service={service} busy={busy} onChanged={onClose} />
+    <OptionRow title="自動套用我的分路" description="抽籤後更新自己的 LoL 分路偏好。">
+      <ToggleSwitch enabled={prefs.autoApply} label="自動套用我的分路" onToggle={prefs.changeApply} disabled={busy} />
+    </OptionRow>
+    {!prefs.groupSync && <details className="manual-pairing">
+      <summary>舊版服務與手動配對</summary>
+      <div className="pair-actions">
+        <Button icon="plus" variant="primary" disabled={busy || !url.trim()} onClick={() => enter('create')}>建立房間</Button>
+        <Button icon="users" disabled={busy || !url.trim()} onClick={() => enter('find')}>加入目前隊伍</Button>
       </div>
-    </details>
-    <p className="fine-print">只連線至信任的服務。服務會暫存 Riot ID 與抽籤結果，加入後可選擇記住對方的裝置。</p>
+      {busy && <div className="option-row" role="status">{connecting ? '連線中…' : '正在確認隊伍…'}
+        {connecting && <Button onClick={() => sync.disconnect()}>取消連線</Button>}
+      </div>}
+      <details open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
+        <summary>使用邀請或房碼</summary>
+        <form onSubmit={event => { event.preventDefault(); void enter('code'); }} className="stack-form">
+          <label htmlFor="sync-invitation">邀請或房碼</label>
+          <textarea id="sync-invitation" rows="3" value={invitation} maxLength={4096} disabled={busy}
+            onChange={event => setInvitation(event.target.value)} placeholder="貼上完整邀請或輸入房碼" />
+          {fields && <p>連線服務　{fields.url}</p>}
+          <Button type="submit" disabled={busy || !invitation.trim()}>申請加入</Button>
+        </form>
+      </details>
+    </details>}
+    <p className="fine-print">沒開 App 的隊友也會參加抽籤。同步服務會暫存 Riot ID 和抽籤結果。</p>
   </ModalFrame>;
 }

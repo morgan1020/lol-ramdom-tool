@@ -19,7 +19,10 @@ export function useLobby(enabled) {
   }, []);
 
   useEffect(() => {
-    if (!enabled || !api?.onLobbyChange) return;
+    if (!enabled || !api?.onLobbyChange) {
+      void api?.setLobbyFollow(false).catch(() => fail(new Error(offline)));
+      return;
+    }
     let subscribed = true;
     const unsubscribe = api.onLobbyChange(reply => {
       if (!subscribed) return;
@@ -27,13 +30,16 @@ export function useLobby(enabled) {
       try { accept(reply); } catch (error) { fail(error); }
     });
     void api.setLobbyFollow(true).then(reply => {
+      if (reply?.latest && subscribed) {
+        try { accept(reply.latest); } catch (error) { fail(error); }
+      }
       if (!reply?.ok && subscribed) fail(new Error(reply?.message || offline));
     }).catch(() => { if (subscribed) fail(new Error(offline)); });
     return () => {
       subscribed = false;
       ++generation.current;
       unsubscribe();
-      void api.setLobbyFollow(false).catch(() => {});
+      // The main process keeps following while the renderer is in the tray.
     };
   }, [api, enabled, accept, fail]);
 

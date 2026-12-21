@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { applyDrawToStats, ensurePlayerStats, groupStatsByPlayerName, sortPlayerNames } from '../domain/stats.js';
 import { importStats, parseStatsBackup } from '../domain/statsBackup.js';
 import { clearStats, loadStatsState, saveStats } from '../storage/localStats.js';
@@ -7,6 +7,10 @@ import { hasDesktopData, importDesktopStats } from '../storage/desktopData.js';
 export function useDrawHistory() {
   const [{ stats, warning }, setState] = useState(loadStatsState);
   const current = useRef(stats);
+  useEffect(() => window.lolDesktop?.subscribe?.('stats', stats => {
+    current.current = stats;
+    setState({ stats, warning: '' });
+  }), []);
   const queue = useRef(Promise.resolve());
   const [pending, setPending] = useState(0);
   const grouped = useMemo(() => groupStatsByPlayerName(stats), [stats]);

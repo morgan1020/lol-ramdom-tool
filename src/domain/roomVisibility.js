@@ -1,7 +1,7 @@
 export function roomForMember(room, memberId) {
   const member = room.members.find(entry => entry.id === memberId);
   if (member?.approved && !member.manual) {
-    const { pendingMembers, drawRevision, resultReaders, ...snapshot } = room;
+    const { pendingMembers, drawRevision, resultReaders, group, ...snapshot } = room;
     if (memberId === room.hostId) return pendingMembers?.length ? { ...snapshot, pendingMembers } : snapshot;
     // Retain read-only history for the original participants after a team change.
     if (snapshot.result?.archived && !resultReaders?.includes(memberId)) snapshot.result = null;
@@ -12,7 +12,7 @@ export function roomForMember(room, memberId) {
       return visible;
     }) };
   }
-  return { roomId: room.roomId, revision: room.revision, pendingApproval: true };
+  return { roomId: room.roomId, revision: room.revision, pendingApproval: true, ...(room.protocol ? { protocol: 2 } : {}) };
 }
 
 export function roomReplyForMember(reply, room, memberId) {

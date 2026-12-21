@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { loadTheme, saveTheme } from '../storage/theme.js';
 import { saveDesktopPreferences } from '../storage/desktopData.js';
+import { validateRoomServiceUrl } from '../domain/roomInvitation.js';
 import { notify } from '../notifications.js';
 
 function savedFlag(name, fallback) {
@@ -16,6 +17,9 @@ export function usePreferences(initialData) {
   const [autoApply, setAutoApply] = useState(initialData?.preferences.autoApplyRoles === true);
   const [follow, setFollow] = useState(() => Boolean(initialData) && savedFlag('lolFollowLobby', true));
   const [autoJoin, setAutoJoin] = useState(() => Boolean(initialData) && savedFlag('lolAutoJoin', true));
+  const [desktop, setDesktop] = useState(initialData?.preferences ?? {});
+  const [prompt, setPrompt] = useState(null);
+  const confirmApply = () => new Promise(resolve => setPrompt({ kind: 'apply', resolve }));
   const [saving, setSaving] = useState(false);
   const lock = useRef(false);
 
@@ -42,16 +46,31 @@ export function usePreferences(initialData) {
     catch { notify('設定僅在本次開啟期間生效。', { type: 'warning', id: 'temporary-choice' }); }
   }
   return {
-    theme, autoApply, follow, autoJoin, saving,
+    theme, autoApply, follow, autoJoin, saving, confirmApply, prompt,
+    answer(value) { setPrompt(null); prompt.resolve(value); },
+    closeAction: desktop.closeAction || 'ask',
+    groupSync: Boolean(desktop.groupSync), syncUrl: desktop.syncUrl || '',
+    changeClose: closeAction => save(async () => setDesktop(await saveDesktopPreferences({ closeAction }))),
+    changeGroup: async (groupSync, url) => {
+      if (groupSync && !await new Promise(resolve => setPrompt({ kind: 'group', resolve }))) return false;
+      return save(async () => {
+        const patch = groupSync ? { syncUrl: validateRoomServiceUrl(url), groupSync } : { groupSync };
+        setDesktop(await saveDesktopPreferences(patch));
+        if (!groupSync) flag('lolAutoJoin', false, setAutoJoin);
+      });
+    },
     toggleTheme: () => save(async () => {
       const next = theme === 'dark' ? 'light' : 'dark';
       await saveTheme(next);
       setTheme(next);
     }),
-    changeApply: enabled => save(async () => {
-      await saveDesktopPreferences({ autoApplyRoles: enabled });
-      setAutoApply(enabled);
-    }),
+    changeApply: async (enabled, confirmed = false) => {
+      if (enabled && !confirmed && !await confirmApply()) return false;
+      return save(async () => {
+        await saveDesktopPreferences({ autoApplyRoles: enabled });
+        setAutoApply(enabled);
+      });
+    },
     changeFollow: enabled => flag('lolFollowLobby', enabled, setFollow),
     changeAutoJoin: enabled => flag('lolAutoJoin', enabled, setAutoJoin)
   };

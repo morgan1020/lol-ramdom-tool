@@ -51,8 +51,8 @@ deadline = setTimeout(() => {
 }, 45000);
 
 console.log(`多人同步雙視窗測試：${serviceUrl}`);
-console.log('正在開啟兩個隔離 App；主持人建立房間，加入者按「加入目前隊伍」。');
-console.log('使用合成 Riot ID，禁止真實 LoL 讀寫與 Discord 傳送；關閉兩個視窗或按 Ctrl+C 結束。');
+console.log('正在開啟兩個隔離 App，請在兩邊開啟「好友自動同步」並確認。');
+console.log('使用合成 Riot ID，禁止真實 LoL 讀寫與 Discord 傳送；兩邊都選「完全結束」或按 Ctrl+C 結束。');
 
 try {
   for (const role of ['host', 'guest']) {

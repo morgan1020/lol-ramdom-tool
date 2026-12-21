@@ -14,6 +14,7 @@ export async function checkCloudEndpoint(value, request = fetch) {
 }
 
 export async function cloudEndpoint(root) {
+  if (process.env.LOL_SANDBOX_WSS) return checkCloudEndpoint(process.env.LOL_SANDBOX_WSS);
   const file = path.join(root, '.local', 'beta3-wss.txt');
   const value = await readFile(file, 'utf8').catch(() => '');
   if (!value.trim()) throw new Error('請先設定 .local/beta3-wss.txt');

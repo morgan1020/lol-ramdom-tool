@@ -171,6 +171,7 @@ export class SyncRoomDurableObject {
           return attached?.connectionId === session.connectionId && attached.sessionHash === hash;
         })) {
           session.connectionId = null;
+          if (next.state.protocol) session.offlineSince ??= Date.now();
           next.state = reduceRoom(next.state, session.memberId, { type: 'connection', connected: false });
           if (session.memberId === next.state.hostId) next.hostDisconnectedAt ??= Date.now();
           changed = true;
@@ -212,7 +213,10 @@ export class SyncRoomDurableObject {
     if (this.closedUntil != null) times.push(this.closedUntil);
     if (data) {
       times.push(data.lastActive + this.ttl);
-      if (data.hostDisconnectedAt != null) times.push(data.hostDisconnectedAt + this.hostGrace);
+      if (data.state.protocol) for (const session of Object.values(data.sessions)) {
+        if (session.offlineSince != null) times.push(session.offlineSince + 15000);
+      }
+      if (data.hostDisconnectedAt != null) times.push(data.hostDisconnectedAt + (data.state.protocol ? 15000 : this.hostGrace));
     }
     for (const socket of this.ctx.getWebSockets()) {
       const attached = socket.deserializeAttachment();
@@ -241,13 +245,13 @@ export class SyncRoomDurableObject {
     } catch { /* Room operation and invitation remain available if the index fails. */ }
   }
   async end(message, replySocket, reply) {
-    const closedUntil = Date.now() + this.ttl;
+    const closedUntil = this.data?.state.protocol ? null : Date.now() + this.ttl;
     // Revoke every session and acknowledgement atomically while retaining only
     // a non-personal tombstone, so a recent invitation cannot be taken over.
     await this.ctx.storage.transaction(async txn => {
       const keys = Array.from((await txn.list()).keys());
       for (let index = 0; index < keys.length; index += 128) await txn.delete(keys.slice(index, index + 128));
-      await txn.put('closedUntil', closedUntil);
+      if (closedUntil) await txn.put('closedUntil', closedUntil);
     });
     const closedRoom = this.data;
     this.data = null;
@@ -266,7 +270,23 @@ export class SyncRoomDurableObject {
       this.closedUntil = null;
     }
     if (!this.data) return false;
-    if (this.data.hostDisconnectedAt != null && now - this.data.hostDisconnectedAt >= this.hostGrace) {
+    if (this.data.state.protocol) {
+      const expired = Object.entries(this.data.sessions).filter(([, s]) =>
+        s.offlineSince != null && now - s.offlineSince >= 15000);
+      if (expired.length) {
+        const next = structuredClone(this.data);
+        const deletes = [];
+        for (const [hash, session] of expired) {
+          if (session.memberId === next.state.hostId) next.hostDisconnectedAt = null;
+          next.state = reduceRoom(next.state, session.memberId, { type: 'leave' }, { createMemberId: () => crypto.randomUUID() });
+          if (next.state.closed) { await this.end('同步已結束'); return true; }
+          for (const request of session.replyIds) discardReply(next, ackKey(hash, request), deletes);
+          delete next.sessions[hash];
+        }
+        await this.save(next, { deletes });
+        this.broadcast();
+      }
+    } else if (this.data.hostDisconnectedAt != null && now - this.data.hostDisconnectedAt >= this.hostGrace) {
       await this.end('主持人離線超過期限，房間已關閉'); return true;
     }
     if (now - this.data.lastActive >= this.ttl) {
@@ -368,17 +388,20 @@ export class SyncRoomDurableObject {
       if (!resuming && (session.handshakeType !== type || session.handshakeName !== request.name)) throw new Error('房間憑證與原始操作不符');
       next.state = reduceRoom(next.state, session.memberId, { type: 'connection', connected: false });
       next.state = reduceRoom(next.state, session.memberId, { type: 'connection', connected: true });
+      delete session.offlineSince;
       session.connectionId = attached.connectionId;
       session.lastRequestId = Math.max(session.lastRequestId, requestId);
       if (session.memberId === next.state.hostId) next.hostDisconnectedAt = null;
     } else {
+      if (request.group !== undefined && (!isTeamKey(request.group) || !deviceId || attached.roomId !== request.group.slice(0, 10).toUpperCase())) throw new Error('同步群組驗證失敗');
       const memberId = crypto.randomUUID();
       if (type === 'create') {
         if (next) throw new Error('房間代碼已使用，請重新建立房間');
-        next = { state: createRoom({ roomId: attached.roomId, hostId: memberId, hostName: request.name, deviceId }, now),
+        next = { state: createRoom({ roomId: attached.roomId, hostId: memberId, hostName: request.name, deviceId, group: request.group }, now),
           hostTag: await hostTag(attached.roomId, deviceId, hashToken), lastActive: now, hostDisconnectedAt: null, sessions: {} };
       } else {
         if (!next) throw new Error('找不到房間，請確認房間代碼');
+        if (next.state.group !== request.group) throw new Error('群組不符');
         if (request.teamKey !== undefined && (!isTeamKey(request.teamKey) || next.teamKey !== request.teamKey ||
           !(next.indexedUntil > now) || next.hostDisconnectedAt != null)) throw new Error('隊伍房間已變更，請使用邀請加入');
         verifyExpectedHost(request, deviceId, next.hostTag);
@@ -442,7 +465,7 @@ export class SyncRoomDurableObject {
       rememberReply(next, attached.sessionHash, reply, writes, deletes);
     }
     const previous = this.data;
-    if (reply.ok && type === 'sync-lobby' && this.env.TEAM_INDEX) {
+    if (reply.ok && !next.state.protocol && type === 'sync-lobby' && this.env.TEAM_INDEX) {
       next.teamKey = await teamKey(next.state.members.map(member => member.name), hashToken);
       next.indexedUntil = next.teamKey ? now + option(this.env, 'TEAM_INDEX_TTL_MS', discoveryTtlMs) : null;
     }
@@ -466,7 +489,9 @@ export class SyncRoomDurableObject {
       const session = this.currentSession(socket);
       if (!session) { await this.schedule(); return; }
       const next = structuredClone(this.data);
-      next.sessions[socket.deserializeAttachment().sessionHash].connectionId = null;
+      const disconnected = next.sessions[socket.deserializeAttachment().sessionHash];
+      disconnected.connectionId = null;
+      if (next.state.protocol) disconnected.offlineSince = Date.now();
       next.state = reduceRoom(next.state, session.memberId, { type: 'connection', connected: false });
       if (session.memberId === next.state.hostId) next.hostDisconnectedAt = Date.now();
       await this.save(next);

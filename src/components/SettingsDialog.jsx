@@ -5,6 +5,8 @@ import { DiscordSettingsPage } from './DiscordSettingsPage.jsx';
 import { DiscordDestinationPicker } from './DiscordDestinationPicker.jsx';
 import { DataSettingsPanel } from './DataSettingsPanel.jsx';
 import { Button, Notice, OptionRow } from './Controls.jsx';
+import { GroupSettings, useSyncService } from './GroupSettings.jsx';
+import { SelectMenu } from './SelectMenu.jsx';
 import { ToggleSwitch } from './ToggleSwitch.jsx';
 import { notify } from '../notifications.js';
 
@@ -27,16 +29,18 @@ function DiscordProblem({ discord }) {
 }
 
 function FriendSettings({ sync, prefs }) {
+  const service = useSyncService(prefs, sync);
   const [forgetting, setForgetting] = useState(null);
   async function forget() {
     if (await sync.command({ type: 'forget', id: forgetting.id })) setForgetting(null);
   }
   return <section className="settings-section">
-    <OptionRow title="自動加入好友房間" description="跟隨 LoL 大廳時，只會尋找已記住的同隊主持人。">
+    <GroupSettings prefs={prefs} service={service} busy={sync.busy} />
+    {!prefs.groupSync && <OptionRow title="自動加入好友房間" description="僅適用舊版房間。只會尋找已記住的同隊主持人。">
       <ToggleSwitch label="自動加入好友房間" enabled={prefs.autoJoin} onToggle={prefs.changeAutoJoin} />
-    </OptionRow>
+    </OptionRow>}
     <h3>信任的裝置</h3>
-    <p>主持人核准時可勾選「記住裝置」，隊員可在房間內按「記住主持人」。雙方都記住後，下次同隊就能自動加入並通過核准。</p>
+    <p>第一次配對請先核對裝置指紋。隊長核准時勾選「記住裝置」，隊員選「記住隊長」，下次同隊就能自動配對。</p>
     <Notice tone="warning">{sync.trustError}</Notice>
     {sync.trustedPeers?.length ? <ul className="settings-list">
       {sync.trustedPeers.map(peer => <li key={peer.id}>
@@ -60,7 +64,7 @@ export function SettingsDialog({ initialTab, onClose, prefs, sync, discord, hist
   const [tab, setTab] = useState(initialTab);
   const [appVersion, setAppVersion] = useState(null);
   const desktop = Boolean(initialData);
-  const tabs = [['discord', 'Discord'], ...(desktop ? [['friends', '好友同步']] : []), ['data', '資料與備份']];
+  const tabs = [['discord', 'Discord'], ...(desktop ? [['friends', '好友同步'], ['general', '一般']] : []), ['data', '資料與備份']];
   useEffect(() => { window.lolDesktop?.getVersion?.().then(setAppVersion).catch(() => {}); }, []);
   async function tray() {
     try {
@@ -86,9 +90,19 @@ export function SettingsDialog({ initialTab, onClose, prefs, sync, discord, hist
         <DiscordSettingsPage settings={discord.settings} status={discord.status} onConfigure={discord.configure}
           onRemove={discord.remove} onClear={discord.clear} />
       </section>)}
-      {tab === 'friends' && <>
-        <FriendSettings sync={sync} prefs={prefs} />
-        <OptionRow title="背景執行" description="縮至系統匣後繼續同步。關閉視窗會離開 App。">
+      {tab === 'friends' && <FriendSettings sync={sync} prefs={prefs} />}
+      {tab === 'general' && <>
+        <section className="settings-section">
+          <OptionRow title="關閉視窗時" description="按下視窗右上角的 × 時要執行的動作。">
+            <SelectMenu label="關閉視窗時" value={prefs.closeAction} disabled={prefs.saving}
+              onChange={prefs.changeClose} options={[
+                { value: 'ask', label: '每次詢問' },
+                { value: 'tray', label: '縮小到系統匣' },
+                { value: 'quit', label: '完全結束程式' }
+              ]} />
+          </OptionRow>
+        </section>
+        <OptionRow title="背景執行" description="縮至系統匣後繼續同步。可隨時點系統匣圖示還原。">
           <Button icon="tray" onClick={tray}>縮至系統匣</Button>
         </OptionRow>
       </>}

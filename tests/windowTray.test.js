@@ -1,83 +1,84 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter, once } from 'node:events';
-import { bindWindowTray } from '../src/desktop/windowTray.js';
-import { bindSyncRoomWindowLifecycle } from '../src/desktop/syncRoomLifecycle.js';
+import { EventEmitter } from 'node:events';
+import { createAppTray } from '../src/desktop/windowTray.js';
 
-function setup({ menuError = false } = {}) {
-  const icons = [];
-  const events = [];
-  class Tray extends EventEmitter {
-    constructor(icon) {
-      super();
-      this.icon = icon;
-      icons.push(this);
-    }
-    setToolTip(text) { this.description = text; }
-    setContextMenu(menu) { this.menu = menu; }
-    destroy() { this.destroyed = true; }
+test('關閉選擇與系統匣還原，不重複建立視窗', async () => {
+  let window, dialogs = 0, windows = 0, quit = 0;
+  class Tray extends EventEmitter { setToolTip() {} setContextMenu() {} destroy() {} }
+  function createWindow() {
+    windows++;
+    window = { destroy() { window = null; }, getNormalBounds() {}, isDestroyed: () => false,
+      isMinimized: () => false, show() {}, focus() {} };
   }
-  const Menu = { buildFromTemplate: items => {
-    if (menuError) throw new Error('原生選單建立失敗');
-    return items;
-  } };
+  const preferences = {};
+  const tray = createAppTray({ Tray, Menu: { buildFromTemplate: x => x }, createWindow, getWindow: () => window,
+    store: { state: { preferences }, savePreferences: async patch => Object.assign(preferences, patch) },
+    dialog: { showMessageBox: async () => { dialogs++; return { response: 1, checkboxChecked: true }; } }, quit: () => quit++ });
+  createWindow();
+  for (let i = 0; i < 20; i++) {
+    await tray.close(window);
+    assert.equal(window, null);
+    tray.restore();
+    tray.restore();
+  }
+  assert.equal(windows, 21);
+  assert.equal(dialogs, 1);
+  preferences.closeAction = 'quit';
+  await tray.close(window);
+  assert.equal(quit, 1);
+});
+
+test('關閉詢問只接受目前視窗的一次有效回覆，重載時清除舊要求', async () => {
   const window = new EventEmitter();
-  window.isDestroyed = () => events.includes('closed');
-  window.isMinimized = () => false;
-  window.show = () => events.push('show');
-  window.focus = () => events.push('focus');
-  window.hide = () => events.push('hide');
-  window.close = () => {
-    const event = { preventDefault() { this.prevented = true; } };
-    window.emit('close', event);
-    if (!event.prevented) window.destroy();
-  };
-  window.destroy = () => { events.push('closed'); window.emit('closed'); };
-  const tray = bindWindowTray(window, { Tray, Menu, icon: 'dice.png' });
-  return { tray, window, icons, events };
-}
-
-test('明確要求背景執行才建立系統匣圖示，可用圖示、選單或再次開啟還原', () => {
-  const { tray, icons, events } = setup();
-  assert.equal(icons.length, 0);
-  for (const restore of [icon => icon.emit('click'), icon => icon.menu[0].click(), tray.restore]) {
-    const count = icons.length;
-    assert.equal(tray.minimize().ok, true);
-    assert.equal(tray.minimize().ok, true);
-    assert.equal(icons.length, count + 1);
-    const icon = icons.at(-1);
-    assert.equal(icon.icon, 'dice.png');
-    assert.match(icon.description, /抽籤/);
-    restore(icon);
-    assert.equal(icon.destroyed, true);
-    assert.deepEqual(events.slice(-3), ['hide', 'show', 'focus']);
-  }
-});
-
-test('關閉視窗不會留在背景，無法建立系統匣選單時視窗保持可見', () => {
-  const normal = setup();
-  normal.window.close();
-  assert.deepEqual(normal.events, ['closed']);
-  assert.equal(normal.icons.length, 0);
-  assert.equal(normal.tray.minimize().ok, false);
-  const failure = setup({ menuError: true });
-  assert.equal(failure.tray.minimize().ok, false);
-  assert.equal(failure.icons[0].destroyed, true);
-  assert.deepEqual(failure.events, []);
-});
-
-test('縮入系統匣維持房間連線，從選單結束會共用正常離開與清理流程', async () => {
-  const { tray, icons, window, events } = setup();
-  bindSyncRoomWindowLifecycle(window, {
-    getState: () => ({ connection: 'connected' }),
-    command: async command => events.push(command.type),
-    disconnect: () => events.push('disconnect')
+  const requests = [];
+  window.webContents = Object.assign(new EventEmitter(), {
+    send: channel => requests.push(channel), isCrashed: () => false
   });
+  let quits = 0;
+  const tray = createAppTray({ store: { state: { preferences: {} } }, quit: () => quits++ });
+  tray.ready(window);
+  tray.answer(window, 'quit');
+  await tray.close(window);
+  tray.answer({}, 'quit');
+  tray.answer(window, 'cancel');
+  tray.answer(window, 'quit');
+  await tray.close(window);
+  window.webContents.emit('did-start-loading');
+  tray.answer(window, 'quit');
+  assert.equal(quits, 0);
+  tray.ready(window);
+  await tray.close(window);
+  tray.answer(window, 'quit');
+  tray.answer(window, 'quit');
+  assert.equal(quits, 1);
+  assert.deepEqual(requests, Array(3).fill('app:close-request'));
+});
+
+test('選單建立失敗保留視窗，圖示與選單可還原或完全結束', () => {
+  let fail = true, window, icon, quits = 0;
+  class Tray extends EventEmitter {
+    constructor() { super(); icon = this; }
+    setToolTip() {}
+    setContextMenu(menu) { this.menu = menu; }
+    destroy() { this.disposed = true; }
+  }
+  function createWindow() {
+    window = { getNormalBounds: () => ({ width: 900 }), destroy() { window = null; } };
+  }
+  createWindow();
+  const tray = createAppTray({ Tray, getWindow: () => window, createWindow, quit: () => quits++,
+    Menu: { buildFromTemplate(items) { if (fail) throw new Error(); return items; } } });
+  assert.equal(tray.minimize().ok, false);
+  assert.ok(icon.disposed && window);
+  fail = false;
+  for (const restore of [() => icon.emit('click'), () => icon.emit('double-click'), () => icon.menu[0].click()]) {
+    assert.ok(tray.minimize().ok);
+    assert.equal(window, null);
+    restore();
+    assert.ok(icon.disposed && window);
+  }
   tray.minimize();
-  assert.deepEqual(events, ['hide']);
-  const closed = once(window, 'closed');
-  icons[0].menu.at(-1).click();
-  await closed;
-  assert.deepEqual(events, ['hide', 'leave', 'disconnect', 'closed']);
-  assert.equal(icons[0].destroyed, true);
+  icon.menu.at(-1).click();
+  assert.equal(quits, 1);
 });

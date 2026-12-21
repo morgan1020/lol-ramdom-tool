@@ -1,6 +1,16 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('lolDesktop', {
+  background: (action, value) => ipcRenderer.invoke('app:background', action, value),
+  saveBoard: value => ipcRenderer.send('app:board', value),
+  subscribe: (key, callback) => {
+    if (!['background', 'stats', 'account', 'close-request'].includes(key)) return;
+    const listener = (_, value) => callback(value);
+    ipcRenderer.on('app:' + key, listener);
+    if (key === 'close-request') ipcRenderer.send('app:close-ready');
+    return () => ipcRenderer.removeListener('app:' + key, listener);
+  },
+  answerClose: action => ipcRenderer.invoke('app:answer-close', action),
   getVersion: () => ipcRenderer.invoke('app:version'),
   minimizeToTray: () => ipcRenderer.invoke('app:minimize-to-tray'),
   setLobbyFollow: (enabled) => ipcRenderer.invoke('lol:set-follow', enabled),

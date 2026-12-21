@@ -1,0 +1,25 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "lol-random-sync-rooms-16-beta1",
+  "workers_dev": true,
+  "preview_urls": false,
+  "main": "worker.js",
+  "compatibility_date": "2026-11-11",
+  "durable_objects": {
+    "bindings": [
+      { "name": "SYNC_ROOMS", "class_name": "SyncRoomDurableObject" },
+      { "name": "TEAM_INDEX", "class_name": "TeamIndexDurableObject" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["SyncRoomDurableObject"] },
+    { "tag": "v2", "new_sqlite_classes": ["TeamIndexDurableObject"] }
+  ],
+  "ratelimits": [{ "name": "ROOM_CONNECTION_LIMITER", "namespace_id": "2026121401", "simple": { "limit": 60, "period": 60 } }],
+  "observability": { "enabled": false },
+  "vars": {
+    "ROOM_TTL_MS": "7200000",
+    "HOST_DISCONNECT_GRACE_MS": "60000",
+    "HANDSHAKE_TIMEOUT_MS": "10000"
+  }
+}

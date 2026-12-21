@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { validateRoomServiceUrl } from '../domain/roomInvitation.js';
 import { isTeamKey, teamKey } from '../domain/roomDiscovery.js';
-import { applyStatuses, isRoomPlayerReady, roomCommand } from '../domain/syncRoom.js';
+import { roundId, applyStatuses, isRoomPlayerReady, roomCommand } from '../domain/syncRoom.js';
 import { isDeviceId } from '../domain/roomIdentity.js';
 import { createRouteKey, positions } from '../domain/draw.js';
 
@@ -15,7 +15,7 @@ const isName = value => typeof value === 'string' && value.length <= 200 && valu
 export function validateRoomSnapshot(room) {
   const invalid = () => { throw new Error('房間狀態格式錯誤'); };
   if (room?.pendingApproval === true && isId(room.roomId) && isCount(room.revision)) {
-    return { roomId: room.roomId, revision: room.revision, pendingApproval: true };
+    return { ...(room.protocol === 2 ? { protocol: 2 } : {}), roomId: room.roomId, revision: room.revision, pendingApproval: true };
   }
   if (!room || !isId(room.roomId) || !isId(room.hostId) || !isCount(room.revision) || !isCount(room.createdAt) ||
     (room.lobbySynced !== undefined && room.lobbySynced !== true) ||
@@ -58,7 +58,7 @@ export function validateRoomSnapshot(room) {
   if (room.result !== null) {
     const value = room.result;
     if (!value || room.closed || !isCount(value.version) || value.version < 1 || value.version !== room.resultVersion ||
-      value.id !== `${room.roomId}:${value.version}` || !isCount(value.createdAt) || !Array.isArray(value.results) ||
+      value.id !== roundId(room, value.version) || !isCount(value.createdAt) || !Array.isArray(value.results) ||
       value.results.length < 1 || value.results.length > 5 ||
       (value.archived !== undefined && value.archived !== true) ||
       (!value.archived && (value.results.length !== members.length || !members.every(member => isRoomPlayerReady(member, room.hostId))))) invalid();
@@ -77,7 +77,7 @@ export function validateRoomSnapshot(room) {
     const resultPreferences = readPreferences(value.preferences, results.map(item => item.name));
     if (Object.entries(resultPreferences).some(([name, role]) => results.find(item => item.name === name).main !== role)) invalid();
     if (!value.archived && members.some(member => resultPreferences[member.name] !== preferences[member.name])) invalid();
-    result = { id: value.id, version: value.version, createdAt: value.createdAt, results, preferences: resultPreferences, ...(value.archived ? { archived: true } : {}) };
+    result = { ...(isId(value.captain) ? { captain: value.captain } : {}), id: value.id, version: value.version, createdAt: value.createdAt, results, preferences: resultPreferences, ...(value.archived ? { archived: true } : {}) };
   }
   let applied = {};
   if (room.applyStatus !== undefined || room.applyRevision !== undefined) {
@@ -88,7 +88,7 @@ export function validateRoomSnapshot(room) {
       !members.some(member => member.id === id && member.connected && !member.manual))) invalid();
     applied = { applyRevision: room.applyRevision, applyStatus: Object.fromEntries(entries) };
   }
-  return { roomId: room.roomId, hostId: room.hostId, revision: room.revision, createdAt: room.createdAt,
+  return { ...(room.protocol === 2 ? { protocol: 2 } : {}), roomId: room.roomId, hostId: room.hostId, revision: room.revision, createdAt: room.createdAt,
     resultVersion: room.resultVersion, closed: room.closed, members, result, drawMode, preferences,
     ...applied, ...(pendingMembers.length ? { pendingMembers } : {}), ...(room.lobbySynced ? { lobbySynced: true } : {}) };
 }
@@ -199,7 +199,7 @@ export class SyncRoomClient {
     return this.getState();
   }
   destroy() { this.disconnect(); this.onState = () => {}; }
-  async connect({ url, action, roomId, name, teamKey, device, expectedHost } = {}) {
+  async connect({ url, action, roomId, name, teamKey, device, expectedHost, group } = {}) {
     let target;
     let requestedRoomId;
     let socketUrl;
@@ -214,10 +214,10 @@ export class SyncRoomClient {
       if (parsed.pathname === '/rooms') {
         parsed.pathname = '/rooms';
         target = parsed.href;
-        requestedRoomId = action === 'create' ? randomBytes(5).toString('hex').toUpperCase() : roomId.trim().toUpperCase();
+        requestedRoomId = action === 'create' && !group ? randomBytes(5).toString('hex').toUpperCase() : roomId.trim().toUpperCase();
         if (!/^[A-F0-9]{10}$/.test(requestedRoomId)) throw new Error('雲端房間代碼需為 10 位十六進位字元');
         parsed.pathname = `/rooms/${requestedRoomId}`;
-      } else requestedRoomId = action === 'join' ? roomId.trim().toUpperCase() : undefined;
+      } else requestedRoomId = action === 'join' || group ? roomId.trim().toUpperCase() : undefined;
       socketUrl = parsed.href;
     } catch (error) { this.emit({ error: error.message }); throw error; }
     this.disconnect();
@@ -227,7 +227,7 @@ export class SyncRoomClient {
     this.expectedRoomId = requestedRoomId || null;
     this.attempts = 0;
     this.emit({ connection: 'connecting', serviceUrl: target });
-    const handshake = { type: action, name: name.trim(), roomId: requestedRoomId, teamKey, expectedHost, handshakeToken: randomBytes(32).toString('hex') };
+    const handshake = { group, type: action, name: name.trim(), roomId: requestedRoomId, teamKey, expectedHost, handshakeToken: randomBytes(32).toString('hex') };
     try {
       if (operation !== this.connectOperation) throw new Error('房間連線已取代');
       try {
@@ -296,6 +296,7 @@ export class SyncRoomClient {
           }
           const reply = await this.request({ ...handshake, device: proof });
           if (!current() || settled) { finish(new Error('房間連線已取代')); return; }
+          if (handshake.group && reply.room?.protocol !== 2) throw new Error('服務尚未支援新版同步');
           if (!isId(reply.memberId) || (!reply.room?.pendingApproval && !reply.room?.members?.some(member => member.id === reply.memberId))) throw new Error('房間身分格式錯誤');
           if (handshake.type !== 'resume' && (typeof reply.token !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(reply.token))) throw new Error('房間憑證格式錯誤');
           // acceptRoom already validated the ack. A subsequent broadcast may
