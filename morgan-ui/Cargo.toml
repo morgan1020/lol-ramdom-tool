@@ -1,0 +1,16 @@
+[package]
+name = "morgan-ui"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+gpui-kit = "=1.1.0"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+opt-level = 2
+codegen-units = 32
+debug = 0

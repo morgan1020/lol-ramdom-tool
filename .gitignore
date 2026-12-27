@@ -8,3 +8,7 @@ release/
 .wrangler/
 .dev.vars*
 .local/
+/src-tauri/target/
+/src-tauri/gen/
+/src-gpui/target/
+/morgan-ui/target/

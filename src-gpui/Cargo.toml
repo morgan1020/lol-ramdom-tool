@@ -1,0 +1,45 @@
+[package]
+name = "lol-draw-gpui-preview"
+edition = "2021"
+version = "1.6.0-beta.2"
+license = "MIT"
+
+[build-dependencies]
+tauri-winres = "0.3"
+
+[dependencies]
+morgan-ui = { path = "../morgan-ui", version = "=0.1.0" }
+async-channel = "2"
+gpui-kit = "=1.1.0"
+serde_json = { version = "1", features = ["preserve_order"] }
+serde = { version = "1", features = ["derive"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }
+tungstenite = { version = "0.28", features = ["native-tls"] }
+native-tls = "0.2"
+base64 = "0.22"
+chrono = "0.4"
+semver = "1"
+uuid = { version = "1", features = ["v4"] }
+url = "2"
+regex = "1"
+rand = "0.8"
+sha2 = "0.10"
+ed25519-dalek = { version = "2", features = ["pkcs8", "rand_core"] }
+rfd = "0.15"
+
+windows = { version = "0.62", features = ["Data_Xml_Dom","Foundation","UI_Notifications","Win32_System_WinRT"] }
+windows-sys = { version = "0.61", features = ["Win32_System_LibraryLoader","Win32_Graphics_Gdi","Win32_Globalization","Win32_Foundation","Win32_Security","Win32_System_Diagnostics_ToolHelp","Win32_Storage_FileSystem","Win32_Security_Cryptography","Win32_System_Memory","Win32_System_Threading","Win32_System_Power","Win32_UI_WindowsAndMessaging","Win32_UI_Shell"] }
+
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+opt-level = 2
+codegen-units = 32
+debug = 0
+
+[features]
+default = ["gpui"]
+gpui = []
+smoke = []

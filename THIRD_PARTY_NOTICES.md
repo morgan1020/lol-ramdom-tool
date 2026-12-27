@@ -43,12 +43,12 @@ CSS 使用裝置上已安裝的字型與系統替代字型。Segoe UI、Microsof
 | Vite | 7.3.7 | MIT；[Vite](https://github.com/vitejs/vite)；建置工具 |
 | @vitejs/plugin-react | 5.2.0 | MIT；[Vite React plugin](https://github.com/vitejs/vite-plugin-react)；建置工具 |
 | electron-builder | 26.18.0 | MIT；[electron-builder](https://github.com/electron-userland/electron-builder)；打包工具，其 NSIS 等工具及其他相依元件各有自己的條款 |
-| ws | 8.22.2 | MIT；[ws](https://github.com/websockets/ws)；桌面 LCU 事件監聽、本機多人同步服務與整合測試使用，隨桌面 App 打包；完整授權見安裝套件的 `LICENSE` |
+| ws | 8.22.2 | MIT；[ws](https://github.com/websockets/ws)；Electron 版 LCU 事件監聽、本機多人同步服務與整合測試使用，完整授權見安裝套件的 `LICENSE` |
 | Wrangler | 4.160.0 | MIT 或 Apache-2.0；[Cloudflare Workers SDK](https://github.com/cloudflare/workers-sdk)；雲端服務建置與部署工具，不隨桌面 App 打包 |
 | Miniflare | 5.20261110.0-beta | MIT；[Cloudflare Miniflare](https://github.com/cloudflare/workers-sdk/tree/main/packages/miniflare)；與本次 Wrangler 相容的本機測試 runtime，不隨桌面 App 打包 |
 | workerd | 1.20261110.1 | Apache-2.0；[Cloudflare workerd](https://github.com/cloudflare/workerd)；Miniflare 使用的 Workers runtime，不隨桌面 App 打包 |
 
-Windows 產物的執行檔旁提供本聲明與 `LICENSE`。React、React DOM、scheduler 原授權保留於 `resources/app.asar` 的對應 `node_modules/<套件>/LICENSE`；Electron 原授權保留為執行檔旁的 `LICENSE.electron.txt`，內含元件聲明保留為 `LICENSES.chromium.html`。以下另附前端 bundle 使用的 React／React DOM／scheduler 完整 MIT 聲明，方便網站與 App 再散布時一併保留。
+Windows 產物的執行檔旁提供本聲明與 `LICENSE`。Electron 版的 React、React DOM、scheduler 原授權保留於 `resources/app.asar` 的對應 `node_modules/<套件>/LICENSE`。Electron 桌面版及選配的設定移轉工具保留 `LICENSE.electron.txt` 和 `LICENSES.chromium.html`。以下另附前端 bundle 使用的 React／React DOM／scheduler 完整 MIT 聲明，方便網站與 App 再散布時一併保留。
 
 ### React／React DOM／scheduler
 
@@ -75,6 +75,30 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## 原生抽籤主畫面原型
+
+`prototypes/native/` 僅供本機比較。圖示由 `icons.mjs` 將既有五個分路 SVG 的深色配色固定，原始素材權利同上。兩個原型均未整合至正式 Electron 發佈流程。
+
+- WinUI 3 使用 [Microsoft Windows App SDK](https://github.com/microsoft/WindowsAppSDK) 及 Windows SDK BuildTools，版本列於 `winui/Draw.csproj`，依各 NuGet 套件的 Microsoft 授權及第三方聲明使用。
+- [GPUI 0.3.0](https://crates.io/crates/gpui/0.3.0) 及 gpui_platform 採 Apache-2.0。`gpui/src/input.rs` 改自該版的 `examples/input.rs`，保留輸入與選取功能，調整深色樣式和 Windows 快捷鍵。Copyright 2022–2025 Zed Industries, Inc.，見 [GPUI 授權](prototypes/native/gpui/LICENSE-GPUI)。其餘 Rust 依賴包含 [rand](https://crates.io/crates/rand) 及 [unicode-segmentation](https://crates.io/crates/unicode-segmentation)，完整版本見 `gpui/Cargo.lock`。
+- 測試工具使用 [psutil](https://github.com/giampaolo/psutil)、[pywin32](https://github.com/mhammond/pywin32) 與 [Pillow](https://github.com/python-pillow/Pillow)，未打包進原型。對外發佈前需另行整理各相依套件的授權附件。
+
+## Tauri 2 Windows 桌面版
+
+`src-tauri/` 使用 [Tauri](https://github.com/tauri-apps/tauri)、[serde_json](https://github.com/serde-rs/json)、[reqwest](https://github.com/seanmonstar/reqwest)、[tungstenite](https://github.com/snapview/tungstenite-rs)、[ed25519-dalek](https://github.com/dalek-cryptography/curve25519-dalek)、[windows-rs](https://github.com/microsoft/windows-rs) 等 Rust 套件。完整相依版本見 `src-tauri/Cargo.lock`。封裝時從 Cargo 的 Windows 相依清單產生 `RUST_NOTICES.txt`，列出各版本、來源及對應授權，並包含建置工具。免安裝版再散布時請一併提供此檔。
+
+部分 crate 的授權檔位於上游專案根目錄。封裝腳本另附 [alloc-stdlib 的 BSD-3-Clause 授權](https://github.com/dropbox/rust-alloc-no-stdlib/blob/0a81fd6928ea3b33c8cd484aa4575d50ffb98012/LICENSE) 及 [webview2-rs 的 MIT 授權](https://github.com/wravery/webview2-rs/blob/edc2caf886175ccaebe86078c9cfe1ae2a187328/LICENSE)。MPL-2.0 套件使用相同版本的 Mozilla Public License，相關原始碼可由各套件的版本連結取得。
+
+程式圖示取自專案既有的 `public/dice-128.png`。Windows 使用系統的 Microsoft Edge WebView2 Runtime，未附帶 Runtime 安裝程式。安裝版使用 electron-builder 提供的 NSIS 與 WinShell 外掛，封裝驗證使用 7-Zip。記憶體測試使用 psutil，未隨程式打包。
+
+## 英雄聯盟抽籤工具 Windows 版
+
+`src-gpui/` 採用 [GPUI Kit 1.1.0](https://crates.io/crates/gpui-kit/1.1.0)、[GPUI 0.3.0](https://crates.io/crates/gpui/0.3.0) 及 [GPUI Component 1.1.0](https://crates.io/crates/gpui-component/1.1.0)，三者均採 Apache-2.0。預設圖示來自 [gpui-kit-assets 1.1.0](https://crates.io/crates/gpui-kit-assets/1.1.0)，隨附的 `LICENSE-LUCIDE` 包含 Lucide 的 ISC 聲明與源自 Feather 的圖示適用的 MIT 聲明。
+
+原生介面沿用上列英雄資料、五個分路 SVG，以及由 `src/components/UiIcon.jsx` 轉換的介面圖示。原始素材、遊戲及品牌標誌仍適用前述各自條款。
+
+完整相依版本見 `src-gpui/Cargo.lock`。`scripts/package-gpui.mjs` 依 Windows x64 的 Cargo 相依清單產生 `RUST_NOTICES.txt`，收錄各版本來源、授權識別和套件隨附的授權文字。測試包限本機驗證，對外散布前須另核對未隨套件附上授權檔的項目。
 
 ## 再散布
 
